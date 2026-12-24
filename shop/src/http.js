@@ -96,7 +96,7 @@ export class Ctx {
 export async function checkCsrf(c, expected) {
   const site = c.req.headers['sec-fetch-site'], origin = c.req.headers.origin;
   if (site && site !== 'same-origin' && site !== 'none') throw new UserError('Запрос пришёл с другого сайта', 403);
-  if (origin && origin !== 'null' && new URL(origin).host !== c.req.headers.host) throw new UserError('Запрос пришёл с другого сайта', 403);
+  if (origin && origin !== 'null' && (!URL.canParse(origin) || new URL(origin).host !== c.req.headers.host)) throw new UserError('Запрос пришёл с другого сайта', 403);
   const t = c.req.headers['x-csrf'] || (await c.form())._csrf;
   if (!t || !same(t, expected)) throw new UserError('Страница устарела. Обновите её и повторите.', 403);
 }
