@@ -1,0 +1,17 @@
+// Нагрузка на синтетических каталогах 1000, 10 000 и 50 000 книг. Каждый каталог в своей временной папке: с настоящим не смешивается.
+import { performance } from 'node:perf_hooks';
+import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { boot, sh, ROOT } from './helpers.js';
+const sizes = (process.argv[2] || '1000,10000,50000').split(',').map(Number), out = [];
+const GEN = `process.removeAllListeners('warning');const {tx,run}=await import('./src/db.js');const {saveBook}=await import('./src/catalog.js');const N=+process.env.N;
+const A=['Степь','Дорога','Время','Город','Песня','Свет','Река','Память','Сад','Звезда','Караван','Письмо','Остров','Голос','Зима'],B=['старого мастера','без конца','на рассвете','и ветер','моего детства','в горах','последнего лета','за перевалом'],F=['Иванов','Ахметов','Петрова','Садыков','Ким','Орлова','Байжанов','Смирнов'];for(let i=0;i<12;i++)run('INSERT OR IGNORE INTO categories(slug,name) VALUES(?,?)','r'+i,'Раздел '+i);
+for(let i=0;i<N;){tx(()=>{for(let k=0;k<2000&&i<N;k++,i++)saveBook(null,{sku:'SYN'+i,title:A[i%15]+' '+B[(i*7)%8]+' '+i,authors:[F[i%8]+' '+String.fromCharCode(1040+i%30)+'. '+(i%997)],publisher:'Издательство '+i%300,category_id:1+i%12,year:1950+i%75,price:500+(i*137)%30000,binding:i%3?'hard':'soft',cond:['Отличное','Очень хорошее','Хорошее','Удовлетворительное'][i%4],lang:i%5?'ru':'kk',h:200,w:130,t:20,status:'published',stock:i%10?1:0,descr:'Синтетическая книга для проверки скорости, номер '+i})})}process.exit(0)`;
+for (const N of sizes) {
+  const S = await boot(), t0 = performance.now(); await sh(['--input-type=module', '-e', GEN], { ...S.env, N: String(N) }); const gen = (performance.now() - t0) / 1000;
+  const slug = new DatabaseSync(path.join(S.dir, 'shop.db'), { readOnly: true }).prepare("SELECT slug FROM books WHERE stock>0 ORDER BY id DESC LIMIT 1").get().slug, res = {};
+  const U = { 'Главная': '/', 'Каталог': '/catalog', 'Каталог, последняя страница': '/catalog?page=99999', 'Поиск': i => '/catalog?q=' + encodeURIComponent(['степь', 'ахмет', 'письмо рассвет', 'караван ' + i][i % 4]), 'Отбор': i => `/catalog?cat=r${i % 12}&pmin=1000&pmax=9000&cond=${encodeURIComponent('Хорошее')}`, 'По ISBN или номеру': i => '/catalog?q=SYN' + i * 7 % N, 'Подсказки': i => '/api/suggest?q=' + encodeURIComponent(['ст', 'пес', 'ким'][i % 3]), 'Книга': '/book/' + slug };
+  for (const [name, u] of Object.entries(U)) { const ts = []; let i = 0; await fetch(S.base + (typeof u === 'function' ? u(0) : u)); const worker = async () => { while (i < 120) { const k = i++, a = performance.now(), r = await fetch(S.base + (typeof u === 'function' ? u(k) : u)); await r.arrayBuffer(); if (![200, 303].includes(r.status)) throw new Error(name + ' ' + r.status); ts.push(performance.now() - a); } }; const w0 = performance.now(); await Promise.all(Array.from({ length: 10 }, worker)); ts.sort((a, b) => a - b); res[name] = { p50: +ts[60].toFixed(1), p95: +ts[114].toFixed(1), rps: Math.round(120 / ((performance.now() - w0) / 1000)) }; }
+  out.push({ N, gen: +gen.toFixed(1), dbMB: +(fs.statSync(path.join(S.dir, 'shop.db')).size / 1e6).toFixed(1), res }); console.log(`\n${N} книг, база ${out.at(-1).dbMB} МБ, 10 посетителей одновременно, мс`); console.table(res); await S.stop(); fs.rmSync(S.dir, { recursive: true, force: true });
+}
+fs.mkdirSync(path.join(ROOT, 'test/out'), { recursive: true }); fs.writeFileSync(path.join(ROOT, 'test/out/load.json'), JSON.stringify(out, null, 1));

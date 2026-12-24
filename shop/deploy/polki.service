@@ -1,0 +1,16 @@
+[Unit]
+Description=Геометрия Полки, магазин
+After=network.target
+[Service]
+User=polki
+WorkingDirectory=/srv/polki/app/shop
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/srv/polki/data
+[Install]
+WantedBy=multi-user.target

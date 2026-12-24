@@ -1,0 +1,67 @@
+name: Магазин 2.0
+on:
+  push:
+    branches: [geometry-shelf-2.0]
+    paths: ['shop/**', '.github/workflows/shop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: { run: { working-directory: shop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}' }
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm test
+      - if: matrix.node == 24
+        run: npm run test:e2e
+  windows-zip:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Собрать папку, которая запускается без установки
+        shell: pwsh
+        run: |
+          $v = (Get-Content shop/package.json -Raw | ConvertFrom-Json).version
+          "VER=$v" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory out/node | Out-Null
+          Copy-Item (Get-Command node).Source out/node/node.exe
+          Copy-Item books3d out/books3d -Recurse
+          Copy-Item shop out/shop -Recurse
+          Get-ChildItem shop/deploy/windows/*.bat | Copy-Item -Destination out
+          Push-Location out/shop; npm ci --omit=dev; Remove-Item -Recurse -Force docs/img, test; Pop-Location
+      - name: Проверить собранное, как у владельца на компьютере
+        shell: pwsh
+        run: |
+          Copy-Item out check -Recurse; Push-Location check/shop
+          & ../node/node.exe scripts/setup.js; if ($LASTEXITCODE) { exit 1 }
+          $p = Start-Process ../node/node.exe server.js -PassThru; Start-Sleep 5
+          $r = Invoke-WebRequest http://localhost:8080/ -UseBasicParsing; if ($r.Content -notmatch 'cab-body') { exit 1 }
+          Stop-Process $p; Pop-Location
+      - name: Архив
+        shell: pwsh
+        run: 7z a -tzip -mcu=on "Geometriya_Polki_Magazin_${env:VER}_Windows.zip" ./out/*
+      - name: Выпуск
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $t = "shop-v$env:VER"; $f = "Geometriya_Polki_Magazin_${env:VER}_Windows.zip"
+          gh release view $t *> $null
+          if ($LASTEXITCODE) { gh release create $t $f --prerelease --target $env:GITHUB_SHA --title "Магазин $env:VER, проверочная версия" --notes "Распакуйте архив и откройте ЗАПУСК.bat. Это проверочная версия: заказы и оплата учебные." } else { gh release upload $t $f --clobber }
+          exit $LASTEXITCODE
