@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import { cfg, ROOT } from './config.js';
 
@@ -13,6 +14,9 @@ const st = sql => { let s = cache.get(sql); if (!s) { s = db.prepare(sql); if (c
 export const all = (sql, ...p) => st(sql).all(...p);
 export const get = (sql, ...p) => st(sql).get(...p);
 export const run = (sql, ...p) => st(sql).run(...p);
+
+/** Кто сейчас действует: для истории книг и экземпляров. В админке это логин, в фоне «магазин». */
+export const actor = new AsyncLocalStorage(); export const who = () => actor.getStore() || 'магазин';
 
 let depth = 0;
 /** Транзакция с немедленной блокировкой записи. Вложенный вызов работает внутри внешней. */

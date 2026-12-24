@@ -1,5 +1,6 @@
-import { all, get, run, tx, now } from './db.js';
-import { slugify, norm, isbn13, clip, UserError } from './util.js';
+import { all, get, run, tx, now, who } from './db.js';
+import { slugify, norm, altText, altQuery, isbn13, clip, UserError } from './util.js';
+import { addCopies, setCount } from './stock.js';
 
 export const CONDS = ['Отличное', 'Очень хорошее', 'Хорошее', 'Удовлетворительное'];
 export const LANGS = { ru: 'русский', kk: 'казахский', en: 'английский', de: 'немецкий', fr: 'французский', tr: 'турецкий', multi: 'несколько языков', other: 'другой' };
@@ -17,24 +18,33 @@ export function ensure(table, name) {
 export function reindex(id) {
   const b = get('SELECT b.*, p.name pub FROM books b LEFT JOIN publishers p ON p.id=b.publisher_id WHERE b.id=?', id);
   run('DELETE FROM books_fts WHERE rowid=?', id); if (!b) return;
-  run('INSERT INTO books_fts(rowid,title,author,publisher,codes,descr) VALUES(?,?,?,?,?,?)', id, norm(b.title), norm(b.author_text), norm(b.pub), [b.sku, b.isbn].filter(Boolean).join(' '), norm(b.descr));
+  run('INSERT INTO books_fts(rowid,title,author,publisher,codes,descr,alt) VALUES(?,?,?,?,?,?,?)', id, norm(b.title), norm(b.author_text), norm(b.pub), [b.sku, b.isbn].filter(Boolean).join(' '), norm(b.descr), altText([b.title, b.author_text, b.pub].filter(Boolean).join(' ')));
 }
+/** После обновления базы поисковый указатель может быть пустым: собираем заново. */
+export function ensureIndex() { const n = get('SELECT count(*) n FROM books').n, m = get('SELECT count(*) n FROM books_fts').n; if (n === m) return 0; for (const l = all('SELECT id FROM books'); l.length;) { const part = l.splice(0, 2000); tx(() => part.forEach(b => reindex(b.id))); } return n; }
 
-const COLS = ['sku', 'title', 'publisher_id', 'category_id', 'year', 'pages', 'isbn', 'lang', 'lang_hint', 'binding', 'cond', 'defects', 'descr', 'h', 'w', 't', 'volumes', 'price', 'stock', 'status', 'rare', 'adult', 'color', 'source_url'];
-/** Создаёт или меняет книгу. Меняются только переданные поля. authors: массив имён, publisher: имя. */
+const COLS = ['sku', 'title', 'publisher_id', 'category_id', 'year', 'pages', 'isbn', 'lang', 'lang_hint', 'binding', 'cond', 'defects', 'descr', 'h', 'w', 't', 'volumes', 'price', 'status', 'rare', 'adult', 'color', 'source_url', 'city', 'marks', 'completeness', 'set_kind', 'volumes_total', 'vol_label', 'no_isbn', 'weight', 'ready'];
+const BLANK = { defects: '', descr: '', marks: '', completeness: '', volumes: 1, rare: 0, adult: 0, no_isbn: 0, ready: 0 }; // столбцы, где пусто это не NULL
+export const SET_KIND = { multi: 'многотомное издание', set: 'комплект', part: 'отдельный том' };
+const HIST = { title: 'название', sku: 'номер', price: 'цена', status: 'состояние', isbn: 'ISBN', year: 'год', city: 'город', pages: 'страницы', cond: 'сохранность', defects: 'дефекты', marks: 'надписи', completeness: 'комплектность', category_id: 'раздел', publisher_id: 'издательство', lang: 'язык', binding: 'переплёт', h: 'высота', w: 'ширина', t: 'толщина', volumes: 'томов', descr: 'описание', rare: 'редкая' };
+/** Создаёт или меняет книгу. Меняются только переданные поля. authors: массив имён, publisher: имя.
+    stock: у новой книги число экземпляров; у существующей правка проходит только вместе с was_stock (сколько человек видел на экране). */
 export function saveBook(id, d) {
   return tx(() => {
     d = { ...d }; if ('publisher' in d) d.publisher_id = ensure('publishers', d.publisher);
     if (d.isbn) { const n = isbn13(d.isbn); if (!n) throw new UserError('ISBN «' + clip(d.isbn, 30) + '» не проходит проверку контрольной цифры'); d.isbn = n; } else if ('isbn' in d) d.isbn = null;
     if ('title' in d && !clip(d.title, 500)) throw new UserError('Нужно название книги');
-    if ('sku' in d) { d.sku = clip(d.sku, 40); if (!/^[\p{L}\d._-]+$/u.test(d.sku)) throw new UserError('Номер книги: буквы, цифры, точка, дефис'); const o = get('SELECT id FROM books WHERE sku=?', d.sku); if (o && o.id !== id) throw new UserError(`Номер ${d.sku} уже занят другой книгой`); }
+    if ('sku' in d) { d.sku = clip(d.sku, 40); if (!/^[\p{L}\d][\p{L}\d._-]*$/u.test(d.sku) || d.sku.endsWith('.') || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(d.sku)) throw new UserError('Номер книги: буквы, цифры, точка, дефис. Начинается с буквы или цифры'); const o = get('SELECT id FROM books WHERE sku=?', d.sku); if (o && o.id !== id) throw new UserError(`Номер ${d.sku} уже занят другой книгой`); }
     const t = now(), keys = COLS.filter(k => k in d), old = id && get('SELECT * FROM books WHERE id=?', id);
-    if (id && !old) throw new UserError('Книга не найдена', 404);
+    if (id && !old) throw new UserError('Книга не найдена', 404); for (const k of keys) if (d[k] == null && k in BLANK) d[k] = BLANK[k]; if (d.isbn) { d.no_isbn = 0; if (!keys.includes('no_isbn')) keys.push('no_isbn'); }
     if (!id) {
       if (!d.sku || !d.title) throw new UserError('Нужны номер и название книги');
       const slug = (slugify(d.title) + '-' + slugify(d.sku)).slice(0, 110);
-      id = Number(run(`INSERT INTO books(${[...keys, 'slug', 'created_at', 'updated_at', 'published_at']}) VALUES(${keys.map(() => '?')},?,?,?,?)`, ...keys.map(k => d[k] ?? null), slug, t, t, d.status === 'published' ? t : null).lastInsertRowid);
+      id = Number(run(`INSERT INTO books(${[...keys, 'slug', 'stock', 'created_at', 'updated_at', 'published_at']}) VALUES(${keys.map(() => '?')},?,0,?,?,?)`, ...keys.map(k => d[k] ?? null), slug, t, t, d.status === 'published' ? t : null).lastInsertRowid);
+      addCopies(id, Math.max(0, Math.min(9999, d.stock ?? 1))); if (/^https:\/\/oldbook\.kz\//.test(d.source_url || '')) run("INSERT OR IGNORE INTO listings(channel,book_id,url) SELECT 'oldbook',?,? WHERE EXISTS(SELECT 1 FROM channels WHERE code='oldbook')", id, d.source_url);
     } else {
+      const diff = keys.filter(k => HIST[k] && (d[k] ?? null) !== (old[k] ?? null)); if (diff.length) run('INSERT INTO book_history(book_id,at,who,changes) VALUES(?,?,?,?)', id, t, who(), JSON.stringify(Object.fromEntries(diff.map(k => [HIST[k], [short(old[k]), short(d[k])]]))));
+      if ('stock' in d) setCount(id, d.stock, d.was_stock);
       const set = keys.map(k => k + '=?'); if (set.length) run(`UPDATE books SET ${set}, updated_at=? WHERE id=?`, ...keys.map(k => d[k] ?? null), t, id);
       if (d.status === 'published' && !old.published_at) run('UPDATE books SET published_at=? WHERE id=?', t, id);
       // Адрес страницы меняем только у ещё не опубликованной книги: у опубликованной ссылки должны жить.
@@ -50,11 +60,14 @@ export function saveBook(id, d) {
   });
 }
 
+const short = v => v == null ? null : typeof v === 'string' && v.length > 160 ? v.slice(0, 160) + '…' : v;
+
 // ---------- поиск и отбор ----------
 export const SORTS = { new: 'b.published_at DESC, b.id DESC', cheap: 'b.price, b.id', dear: 'b.price DESC, b.id DESC', title: 'b.title, b.id', old: 'b.year, b.id', young: 'b.year DESC, b.id DESC' };
 export function ftsQuery(q) {
-  const w = norm(q).match(/[\p{L}\p{N}]+/gu); if (!w) return null;
-  return w.slice(0, 8).map(x => `"${x}"*`).join(' ');
+  const w = (/^[a-z\d\s,.;'\[\]`]+$/i.test(q) && /[,.;'\[\]`]\w|\w[;'\[\]`]/.test(q) ? norm(q).match(/[a-z\d,.;'\[\]`]+/g) : norm(q).match(/[\p{L}\p{N}]+/gu)); if (!w) return null;
+  // Каждое слово ищется как есть, латиницей и в другой раскладке: «abay», «абай» и «f,fq» находят одно и то же.
+  return w.slice(0, 8).map(x => `("${x}"*${altQuery(x).map(a => ` OR alt:"${a}"*`).join('')})`).join(' AND ');
 }
 function where(f, skip, sort) {
   const w = ["b.status='published'"], p = [];

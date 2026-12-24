@@ -16,6 +16,20 @@ export const slugify = (s, max = 70) => {
   if (r.length > max) r = r.slice(0, max).replace(/-[^-]*$/, ''); return r || 'x';
 };
 export const norm = s => String(s ?? '').toLowerCase().replace(/ё/g, 'е');
+
+// ---------- поиск на разных языках ----------
+const KK = { ә: 'а', ғ: 'г', қ: 'к', ң: 'н', ө: 'о', ұ: 'у', ү: 'у', һ: 'х', і: 'и' }, OLD = { ѣ: 'е', і: 'и', ѳ: 'ф', ѵ: 'и' };
+const EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`", RU = 'йцукенгшщзхъфывапролджэячсмитьбюё';
+/** Упрощённая латиница: разные способы записи одного звука сводятся к одному виду (Чехов: chekhov, chehov, cechov → chehov). */
+export const latin = s => String(s).toLowerCase().replace(/[а-яёәғқңөұүһі]/g, c => TR[c] ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/kh/g, 'h').replace(/shch|sch/g, 'sh').replace(/zh|j(?=[aeou])/g, m => m === 'zh' ? 'zh' : 'y').replace(/x/g, 'ks').replace(/iy\b|yi\b|ii\b|yy\b/g, 'y').replace(/c(?!h)/g, 'k').replace(/w/g, 'v').replace(/[^a-z0-9]+/g, ' ').trim();
+const plain = s => norm(s).replace(/[әғқңөұүһі]/g, c => KK[c]).replace(/[ѣѳѵ]/g, c => OLD[c]).replace(/ъ(?![\p{L}])/gu, '');
+/** Дополнительные слова для указателя: казахские буквы упрощены, дореволюционные заменены, всё повторено латиницей. */
+export const altText = s => [...new Set([...plain(s).split(/[^\p{L}\p{N}]+/u), ...latin(s).split(' ')])].filter(Boolean).join(' ');
+/** Варианты одного слова запроса. */
+export function altQuery(w) {
+  const out = new Set(); if (/[^\x00-\x7f]/.test(w)) { out.add(plain(w)); out.add(latin(w)); } else { out.add(latin(w)); const k = [...w].map(c => RU[EN.indexOf(c)] ?? c).join(''); if (/^[а-яё\d]+$/.test(k) && /[аеиоуыэюяё]/.test(k)) { out.add(plain(k)); } }
+  return [...out].map(x => x.replace(/[^\p{L}\p{N}]/gu, '')).filter(x => x.length > 1);
+}
 export const money = n => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0') + '\u00a0₸';
 export const plural = (n, a, b, c) => { const m = n % 100, k = n % 10; return m > 10 && m < 20 ? c : k === 1 ? a : k > 1 && k < 5 ? b : c; };
 export const int = (v, min = 0, max = 2147483647) => { const s = String(v ?? '').replace(/[\s\u00a0]/g, ''); if (!/^\d{1,10}$/.test(s)) return null; const n = +s; return n >= min && n <= max ? n : null; };

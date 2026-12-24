@@ -10,14 +10,16 @@ export const MAX_FILE = 40e6;
 const FORMATS = { jpeg: 'jpg', png: 'png', webp: 'webp', tiff: 'tif' };
 export const WIDTHS = [200, 400, 800, 1600];
 
+/** JPEG обязан кончаться меткой FF D9 (после неё у некоторых камер бывают нули). Оборванная передача её не имеет. */
+export function whole(buf) { if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return buf.length > 0; let i = buf.length; while (i > 2 && buf[i - 1] === 0) i--; return buf[i - 2] === 0xff && buf[i - 1] === 0xd9 || buf.subarray(-65536).includes(Buffer.from([0xff, 0xd9])); }
 /** Проверяет файл по содержимому, а не по имени, и готовит лёгкие копии. Оригинал остаётся нетронутым вне папки сайта. */
 export async function process(buf, kind) {
-  let meta;
+  let meta; if (!whole(buf)) throw new UserError('Фотография загрузилась не полностью');
   try { meta = await sharp(buf, { limitInputPixels: 120e6, failOn: 'error' }).metadata(); } catch { throw new UserError('Файл не похож на фотографию'); }
   if (!FORMATS[meta.format] || (meta.pages || 1) > 1) throw new UserError('Подходят фотографии JPG, PNG, WebP и TIFF');
   const turned = (meta.orientation || 1) >= 5, w = turned ? meta.height : meta.width, h = turned ? meta.width : meta.height;
   if (Math.min(w, h) < 6 || Math.max(w, h) < 40) throw new UserError('Фотография слишком маленькая');
-  const key = sha256(buf + token(6)).slice(0, 20), dir = path.join(cfg.data, 'media', key.slice(0, 2)); await fs.promises.mkdir(dir, { recursive: true });
+  const key = sha256(token(24)).slice(0, 20), dir = path.join(cfg.data, 'media', key.slice(0, 2)); await fs.promises.mkdir(dir, { recursive: true });
   const base = sharp(buf, { limitInputPixels: 120e6 }).rotate().toColourspace('srgb'), out = [];
   if (kind === 'spine') { for (const s of [360, 800]) out.push(base.clone().resize({ height: s, withoutEnlargement: true }).webp({ quality: 78 }).toFile(path.join(dir, `${key}-${s}.webp`))); }
   else {
@@ -37,7 +39,7 @@ export const srcset = (key, w) => widthsOf(w).map(s => `${url(key, s)} ${Math.mi
 
 export async function addPhoto(bookId, buf, { kind = 'extra', vol = 1, pos = 0, name = '' } = {}) {
   if (buf.length > MAX_FILE) throw new UserError('Файл больше 40 МБ', 413);
-  const b = get('SELECT id, sku FROM books WHERE id=?', bookId); if (!b) throw new UserError('Книга не найдена', 404);
+  if (/\.(cr2|cr3|crw|nef|arw|dng|heic|heif)$/i.test(name)) throw new UserError('Снимки RAW и HEIC не принимаются: включите на камере JPEG'); const b = get('SELECT id, sku FROM books WHERE id=?', bookId); if (!b) throw new UserError('Книга не найдена', 404);
   const dup = get('SELECT id FROM photos WHERE book_id=? AND sha=?', bookId, sha256(buf)); if (dup) return { id: dup.id, dup: true };
   const p = await process(buf, kind), rel = path.join(b.sku, `${kind}-${vol}-${p.sha.slice(0, 10)}.${p.ext}`), full = path.join(cfg.data, 'originals', rel);
   await fs.promises.mkdir(path.dirname(full), { recursive: true }); await fs.promises.writeFile(full, buf);

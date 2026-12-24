@@ -19,7 +19,7 @@ export function fromXml(s) { const o = {}; for (const m of String(s).matchAll(/<
 async function call(script, fields, { id, key }) {
   const f = signed(script, { pg_merchant_id: id, ...fields }, key); let r;
   try { r = await fetch(API + script, { method: 'POST', body: new URLSearchParams(f), signal: AbortSignal.timeout(15e3) }); } catch { throw new UserError('Банк не отвечает. Попробуйте ещё раз через минуту.', 502); }
-  const o = fromXml(await r.text()); if (o.pg_status !== 'ok') throw new UserError('Банк отклонил запрос: ' + (o.pg_error_description || o.pg_description || r.status), 502); 
+  const o = fromXml(await r.text()); if (o.pg_status !== 'ok') { const e = new UserError('Банк отклонил запрос: ' + (o.pg_error_description || o.pg_description || r.status), 502); e.answered = o.pg_status === 'error'; throw e; }
   // У ответа вложенные блоки (список возвратов) в подпись входят рекурсивно; простые ответы проверяем полностью.
   if (o.pg_sig && script === 'init_payment.php' && !verify(script, o, key)) throw new UserError('Ответ банка не прошёл проверку подписи', 502);
   return o;

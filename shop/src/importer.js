@@ -8,7 +8,7 @@ import { addPhoto, originalPath, setKind } from './photos.js';
 import * as ocr from './ocr.js';
 
 export const IMG = /\.(jpe?g|png|webp|tiff?)$/i;
-const KINDS = [['front', /^(front|cover|облож|лицо|перед|1[-_ ]?облож)/i], ['spine', /^(spine|кореш)/i], ['back', /^(back|зад|оборот)/i], ['title', /^(title|титул)/i]];
+const KINDS = [['front', /^(front|cover|облож|лицо|перед|1[-_ ]?облож)/i], ['spine', /^(spine|кореш)/i], ['back', /^(back|зад|оборот)/i], ['title', /^(title|титул)/i], ['page', /^(page|стр|разворот|дефект|надпис|штамп)/i]];
 /** Роль снимка по имени файла. Без понятного имени: первый снимок становится обложкой, остальные ждут выбора владельца. */
 export function kindOf(name, order) { for (const [k, re] of KINDS) if (re.test(name)) return k; return order === 0 ? 'front' : 'extra'; }
 /** «15217», «15217 Абай», «15217_2» → 15217. Папка без номера получает временный номер. */
@@ -40,8 +40,35 @@ export async function finish(itemId, { useOcr = true } = {}) {
     for (const p of [...ph].sort((a, b) => (b.kind === 'back') - (a.kind === 'back')).slice(0, 12)) { if (p.kind === 'spine') continue; const i = await ocr.barcode(await rd(p)); if (i) { g.isbn = i; g.isbn_from = 'штрихкод'; break; } }
     const title = ph.find(p => p.kind === 'title') || ph.find(p => p.kind === 'extra' || p.kind === 'page') || ph.find(p => p.kind === 'front'); if (title) g = { ...ocr.guess(await ocr.readText(await rd(title))), ...g };
   } catch (e) { error = e instanceof UserError ? e.message : 'Распознать не удалось'; if (!(e instanceof UserError)) console.error('OCR', e); }
-  run("UPDATE import_items SET status=CASE WHEN status='published' THEN status ELSE 'draft' END, ocr=?, updated_at=? WHERE id=?", JSON.stringify({ ...g, ...(error ? { error } : {}) }), now(), it.id);
+  run("UPDATE import_items SET status=CASE WHEN status='published' THEN status ELSE 'draft' END, ocr=?, updated_at=? WHERE id=?", JSON.stringify({ ...g, ...(error ? { error } : {}) }), now(), it.id); review(it.id);
   return g;
+}
+/** Чего не хватает у съёмки. Пустой список: можно назначать цену. */
+export function review(itemId) {
+  const it = get('SELECT * FROM import_items WHERE id=?', itemId); if (!it?.book_id) return []; const ph = photosOf(it.book_id), has = k => ph.some(p => p.kind === k), out = [];
+  if (!has('front')) out.push('нет обложки'); if (!has('spine')) out.push('нет корешка'); if (!has('title')) out.push('нет титула'); if (!has('back')) out.push('нет задней стороны');
+  const bad = all('SELECT name,error FROM import_files WHERE folder=? AND error IS NOT NULL', it.folder); for (const b of bad) out.push(`${b.name}: ${b.error}`);
+  if (it.expected && ph.length < it.expected) out.push(`снимков ${ph.length} из ${it.expected}`); const lost = ph.filter(p => !fs.existsSync(originalPath(p))); if (lost.length) out.push(`не найдены оригиналы: ${lost.length}`);
+  run('UPDATE import_items SET problems=? WHERE id=?', out.length ? JSON.stringify(out) : null, itemId); return out;
+}
+/* Папка «Фотопочты» под присмотром. Файл берётся, когда его размер не менялся между двумя просмотрами; книга закрывается, когда в папку три минуты ничего не приходит.
+   Сами файлы не трогаем: не переименовываем, не удаляем. Папка .incoming (недокачанное) пропускается. */
+const seen = new Map(); let scanning = false; export const QUIET = 180e3;
+export async function scanPhotopost(root, { quiet = QUIET, useOcr = true } = {}) {
+  const out = { photos: 0, dups: 0, errors: [], books: 0, waiting: 0 }; if (scanning || !fs.existsSync(root)) return out; scanning = true;
+  try {
+    for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!d.isDirectory() || d.name.startsWith('.')) continue; const dir = path.join(root, d.name), folder = clip(d.name, 120); let last = 0, item = null, fresh = false;
+      for (const f of fs.readdirSync(dir).filter(f => IMG.test(f)).sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }))) {
+        const full = path.join(dir, f), s = fs.statSync(full), m = Math.round(s.mtimeMs), was = get('SELECT * FROM import_files WHERE folder=? AND name=?', folder, f); last = Math.max(last, m); if (was && was.size === s.size && was.mtime === m) continue;
+        const k = full + '|' + s.size + '|' + m; if (seen.get(full) !== k) { seen.set(full, k); out.waiting++; fresh = true; continue; } let r = {}, err = null;
+        try { r = await receive(folder, f, await fs.promises.readFile(full)); item = r.item; r.dup ? out.dups++ : out.photos++; } catch (e) { if (!(e instanceof UserError)) throw e; err = e.message; out.errors.push(`${folder}/${f}: ${err}`); item = itemFor(folder).id; }
+        run('INSERT OR REPLACE INTO import_files VALUES(?,?,?,?,?,?,?,?)', folder, f, s.size, m, null, r.id ?? null, err, now()); seen.delete(full);
+      }
+      const it = get("SELECT * FROM import_items WHERE folder=? AND status='receiving' AND book_id IS NOT NULL", folder); if (it && !fresh && now() - Math.max(it.updated_at, Math.min(last, now())) > quiet) { await finish(it.id, { useOcr }); out.books++; } else if (item) review(item);
+    }
+  } finally { scanning = false; }
+  return out;
 }
 /** Папка с диска: каждая вложенная папка становится книгой. Повторный запуск не создаёт дублей. */
 export async function importTree(root, { useOcr = true, log = () => {} } = {}) {

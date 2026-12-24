@@ -76,7 +76,7 @@ export class Ctx {
     if (this.sent) return; this.sent = true;
     let buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body));
     const h = { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'Cross-Origin-Opener-Policy': 'same-origin',
-      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Cache-Control': 'private, no-cache', ...this.headers, ...headers };
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Cache-Control': 'private, no-cache', ...(cfg.live ? {} : { 'X-Robots-Tag': 'noindex, nofollow' }), ...this.headers, ...headers };
     if (type.startsWith('text/html')) { h['Content-Security-Policy'] = CSP; h['X-Frame-Options'] = 'DENY'; }
     if (cfg.https) h['Strict-Transport-Security'] = 'max-age=31536000';
     if (this.cookiesOut.length) h['Set-Cookie'] = this.cookiesOut;
@@ -105,11 +105,18 @@ function serveFile(c, file, type, cache, enc) {
   fs.stat(file, (err, s) => {
     if (err || !s.isFile()) return c.send('Не найдено', { status: 404, type: 'text/plain; charset=utf-8' });
     const tag = `"${s.size.toString(36)}-${Math.round(s.mtimeMs).toString(36)}"`;
-    const h = { 'Content-Type': type, 'Cache-Control': cache, ETag: tag, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin' };
+    const h = { 'Content-Type': type, 'Cache-Control': cache, ETag: tag, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin', ...(cfg.live ? {} : { 'X-Robots-Tag': 'noindex, nofollow' }) };
     if (c.req.headers['if-none-match'] === tag) { c.res.writeHead(304, h); return c.res.end(); }
     h['Content-Length'] = s.size; c.res.writeHead(200, h); if (c.req.method === 'HEAD') return c.res.end();
     fs.createReadStream(file).on('error', () => c.res.destroy()).pipe(c.res);
   });
+}
+
+/** Закрытая проверочная версия: пока не введён общий пароль показа, сайт не виден. Банк, приём фотографий и проверка живости проходят по своим ключам. */
+function gateOk(c) {
+  const h = String(c.req.headers.authorization || ''), p = h.startsWith('Basic ') ? Buffer.from(h.slice(6), 'base64').toString('utf8').replace(/^[^:]*:/, '') : ''; if (p && same(sha256(p), sha256(cfg.gate))) return true;
+  if (p) { try { limit('gate', c.ip, 30, 900); } catch { c.send('Слишком много попыток', { status: 429, type: 'text/plain; charset=utf-8' }); return false; } }
+  c.send('Закрытая проверочная версия', { status: 401, type: 'text/plain; charset=utf-8', headers: { 'WWW-Authenticate': 'Basic realm="Geometriya Polki test", charset="UTF-8"' } }); return false;
 }
 
 export function createServer({ before, onError }) {
@@ -124,8 +131,9 @@ export function createServer({ before, onError }) {
         const f = loadAsset(rel), ae = String(req.headers['accept-encoding'] || ''), e = f.br && /\bbr\b/.test(ae) ? 'br' : f.gz && /\bgzip\b/.test(ae) ? 'gz' : '';
         return c.send(e ? f[e] : f.body, { type: f.type, headers: { 'Cache-Control': c.q.has('v') || f.type === 'font/woff2' ? 'public, max-age=31536000, immutable' : 'public, max-age=3600', ...(e ? { 'Content-Encoding': e === 'gz' ? 'gzip' : 'br', Vary: 'Accept-Encoding' } : {}) } });
       }
-      const media = method === 'GET' && /^\/media\/([a-z0-9]{2})\/([a-z0-9]{20}-\d+\.(webp|jpg))$/.exec(p);
-      if (media) return serveFile(c, path.join(cfg.data, 'media', media[1], media[2]), TYPES['.' + media[3]], 'public, max-age=31536000, immutable');
+      const media = method === 'GET' && (!cfg.gate || gateOk(c)) && /^\/media\/([a-z0-9]{2})\/([a-z0-9]{20}-\d+\.(webp|jpg))$/.exec(p);
+      if (c.sent) return; if (media) return serveFile(c, path.join(cfg.data, 'media', media[1], media[2]), TYPES['.' + media[3]], 'public, max-age=31536000, immutable');
+      if (cfg.gate && !p.startsWith('/pay/freedom/') && p !== '/health' && !p.startsWith('/api/import/') && !gateOk(c)) return;
       await before?.(c, p); if (c.sent) return;
       let allowed = false;
       for (const r of routes) {

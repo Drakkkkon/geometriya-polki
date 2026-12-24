@@ -3,13 +3,15 @@ import { all, get, run, tx, now, bump, setting } from './db.js';
 import { clip, phoneKz, emailOk, token, money, UserError, plural } from './util.js';
 import { notifyBuyer, notifyOwner } from './notify.js';
 import { dropFacets } from './catalog.js';
+import * as st from './stock.js';
+import { cfg } from './config.js';
 
 export const STATUS = { new: 'Новый', confirmed: 'Подтверждён', packed: 'Собран', shipped: 'Отправлен', ready: 'Готов к выдаче', done: 'Выполнен', cancelled: 'Отменён' };
 export const PAY_STATUS = { unpaid: 'Не оплачен', pending: 'Ждём оплату', paid: 'Оплачен', refund_needed: 'Нужен возврат', refunded: 'Деньги возвращены' };
 export const PAY_METHOD = { card: 'Картой на сайте', kaspi: 'Счёт в Kaspi', cash: 'При получении в магазине' };
 const NEXT = { new: ['confirmed', 'cancelled'], confirmed: ['packed', 'cancelled'], packed: ['shipped', 'ready', 'cancelled'], shipped: ['done', 'cancelled'], ready: ['done', 'cancelled'], done: [], cancelled: [] };
 export const nextStatuses = s => NEXT[s] || [];
-export const CARD_HOLD = 30 * 60e3; // сколько держим книгу, пока покупатель платит картой
+const OPEN_MAX = 3; // столько неоплаченных заказов может ждать у одного посетителя: иначе один человек занял бы все книги
 
 // ---------- корзина ----------
 export function cart(visitor) {
@@ -37,8 +39,9 @@ let cardReady = () => false; export const setCardReady = f => { cardReady = f; }
 // ---------- создание заказа ----------
 const orderNumber = () => { const d = new Date(now() + 5 * 3600e3).toISOString(); return `${d.slice(2, 4)}${d.slice(5, 7)}${d.slice(8, 10)}-${String(crypto.randomInt(0, 1e5)).padStart(5, '0')}`; };
 
-/** Всё считается по базе: цены и суммы из браузера не принимаются. Книга списывается в той же транзакции, поэтому двоим её не продать. */
-export function createOrder(visitor, f) {
+/** Всё считается по базе: цены и суммы из браузера не принимаются. Экземпляр занимается в той же транзакции, поэтому двоим его не продать.
+    Если остаток на другой площадке давно не сверялся, заказ принимается, но сам не подтверждается и к оплате картой не открывается. */
+export function createOrder(visitor, f, lang = 'ru') {
   const name = clip(f.name, 120), phone = phoneKz(f.phone), email = clip(f.email, 200), errors = {};
   if (name.length < 2) errors.name = 'Напишите имя, чтобы мы знали, как к вам обращаться';
   if (!phone) errors.phone = 'Номер нужен полностью: +7 и ещё 10 цифр';
@@ -54,22 +57,22 @@ export function createOrder(visitor, f) {
   const order = tx(() => {
     const old = f.idem && get('SELECT * FROM orders WHERE idem=?', idem); if (old) return old; // повторное нажатие кнопки
     const c = cart(visitor); if (!c.items.length) throw new UserError('Корзина пуста');
-    const seen = int0(f.total);
+    const seen = int0(f.total), open = (w, v) => get(`SELECT count(*) n FROM orders WHERE ${w}=? AND status='new' AND pay_status IN ('unpaid','pending')`, v).n;
+    if (open('visitor', visitor) >= OPEN_MAX || open('phone', phone) >= OPEN_MAX * 2 * cfg.limitScale) throw new UserError('У вас уже есть неоплаченные заказы. Оплатите или отмените один из них, потом оформите новый.', 409);
     for (const i of c.items) {
       if (i.status !== 'published' || i.price == null) throw new UserError(`«${i.title}» больше не продаётся. Уберите её из корзины.`, 409);
-      const r = run("UPDATE books SET stock=stock-?, sold=sold+?, updated_at=? WHERE id=? AND stock>=? AND status='published'", i.qty, i.qty, now(), i.id, i.qty);
-      if (r.changes !== 1) throw new UserError(`«${i.title}» только что купил другой читатель. Уберите её из корзины, остальное можно заказать.`, 409);
+      if (i.stock < i.qty) throw new UserError(`«${i.title}» только что купил другой читатель. Уберите её из корзины, остальное можно заказать.`, 409);
     }
     if (seen != null && seen !== c.total) { const e = new UserError('Цена изменилась, пока вы оформляли заказ. Проверьте сумму и подтвердите ещё раз.', 409); throw e; }
     const dp = deliveryPrice(m, c.total), t = now(); let number; do number = orderNumber(); while (get('SELECT 1 FROM orders WHERE number=?', number));
-    const holdCard = pay === 'card' && dp != null;
-    const id = Number(run(`INSERT INTO orders(number,token,visitor,idem,status,pay_status,pay_method,delivery,delivery_price,goods,name,phone,email,city,address,postcode,comment,reserve_until,created_at,updated_at)
-      VALUES(?,?,?,?,'new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, number, token(24), visitor, f.idem ? idem : null, holdCard ? 'pending' : 'unpaid', pay, m.code, dp, c.total, name, phone, email, city, address, postcode, clip(f.comment, 1000), holdCard ? t + CARD_HOLD : null, t, t).lastInsertRowid);
-    for (const i of c.items) run('INSERT INTO order_items VALUES(?,?,?,?,?,?)', id, i.id, i.sku, i.title, i.price, i.qty);
-    run('DELETE FROM cart_items WHERE visitor=?', visitor); event(id, 'Заказ оформлен'); bump('orders'); bump('orders_sum', c.total);
+    const doubt = st.doubts(c.items.map(i => i.id)), holdCard = pay === 'card' && dp != null && !doubt.length;
+    const id = Number(run(`INSERT INTO orders(number,token,visitor,idem,status,pay_status,pay_method,delivery,delivery_price,goods,name,phone,email,city,address,postcode,comment,reserve_until,needs_check,lang,created_at,updated_at)
+      VALUES(?,?,?,?,'new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, number, token(24), visitor, f.idem ? idem : null, holdCard ? 'pending' : 'unpaid', pay, m.code, dp, c.total, name, phone, email, city, address, postcode, clip(f.comment, 1000), t + (holdCard ? st.HOLD.card() : st.HOLD.fresh()), doubt.length ? 1 : 0, lang, t, t).lastInsertRowid);
+    for (const i of c.items) { run('INSERT INTO order_items VALUES(?,?,?,?,?,?)', id, i.id, i.sku, i.title, i.price, i.qty); if (!st.hold(id, i.id, i.qty, holdCard ? 'awaiting_payment' : 'reserved', i.price)) throw new UserError(`«${i.title}» только что купил другой читатель. Уберите её из корзины, остальное можно заказать.`, 409); }
+    run('DELETE FROM cart_items WHERE visitor=?', visitor); event(id, 'Заказ оформлен'); if (doubt.length) event(id, 'Нужно проверить наличие: ' + [...new Set(doubt.map(d => d.why))].join('; '), false); bump('orders'); bump('orders_sum', c.total);
     const o = get('SELECT * FROM orders WHERE id=?', id); o.fresh = true;
-    notifyBuyer(o, 'Заказ принят', `Мы получили заказ ${number} на ${money(c.total)}. ${dp == null ? 'Стоимость доставки сообщим после сборки посылки.' : ''}`);
-    notifyOwner(`Новый заказ ${number}`, `${c.items.length} ${plural(c.items.length, 'книга', 'книги', 'книг')} на ${money(c.total)}\n${m.title}, ${PAY_METHOD[pay].toLowerCase()}`); return o;
+    notifyBuyer(o, 'Заказ принят', `Мы получили заказ ${number} на ${money(c.total)}. ${dp == null ? 'Стоимость доставки сообщим после сборки посылки.' : ''}${doubt.length ? ' Мы проверим, что книга на месте, и подтвердим заказ.' : ''}`);
+    notifyOwner(`Новый заказ ${number}`, `${c.items.length} ${plural(c.items.length, 'книга', 'книги', 'книг')} на ${money(c.total)}\n${m.title}, ${PAY_METHOD[pay].toLowerCase()}${doubt.length ? '\nПроверьте наличие: остаток на другой площадке не сверен' : ''}`); return o;
   });
   dropFacets(); return order;
 }
@@ -81,17 +84,19 @@ export const total = o => o.delivery_price == null ? null : o.goods + o.delivery
 export function event(id, text, pub = true) { run('INSERT INTO order_events(order_id,at,text,public) VALUES(?,?,?,?)', id, now(), text, pub ? 1 : 0); }
 export const byToken = t => /^[\w-]{32}$/.test(t) ? get('SELECT * FROM orders WHERE token=?', t) : null;
 
-function giveBack(o) {
-  if (!o.stock_held) return;
-  for (const i of all('SELECT * FROM order_items WHERE order_id=?', o.id)) if (i.book_id) run('UPDATE books SET stock=stock+?, sold=max(0,sold-?), updated_at=? WHERE id=?', i.qty, i.qty, now(), i.book_id);
-  run('UPDATE orders SET stock_held=0 WHERE id=?', o.id); dropFacets();
-}
+function giveBack(o, shipped) { if (!o.stock_held) return; st.release(o.id, { shipped }); run('UPDATE orders SET stock_held=0 WHERE id=?', o.id); dropFacets(); }
 /** Пробует снова занять книги под заказ, который был снят с резерва. */
-function takeAgain(o) {
-  const items = all('SELECT * FROM order_items WHERE order_id=?', o.id);
-  for (const i of items) if (!i.book_id || !get('SELECT 1 FROM books WHERE id=? AND stock>=?', i.book_id, i.qty)) return false;
-  for (const i of items) run('UPDATE books SET stock=stock-?, sold=sold+? WHERE id=?', i.qty, i.qty, i.book_id);
-  run('UPDATE orders SET stock_held=1 WHERE id=?', o.id); dropFacets(); return true;
+function takeAgain(o) { if (!st.retake(o.id, 'paid')) return false; run('UPDATE orders SET stock_held=1 WHERE id=?', o.id); dropFacets(); return true; }
+/** Человек посмотрел на полку: книга на месте. Заказ подтверждается, карта открывается к оплате. */
+export function stockOk(o) {
+  return tx(() => {
+    o = get('SELECT * FROM orders WHERE id=?', o.id); if (!o.needs_check || o.status === 'cancelled') throw new UserError('Этот заказ уже проверен', 409);
+    if (st.openTasks().some(t => t.kind === 'ask' && t.order_id === o.id)) throw new UserError('Сначала ответьте в разделе «Остатки», не купили ли книгу на другой площадке', 409);
+    const card = o.pay_method === 'card' && o.delivery_price != null && ['unpaid', 'pending'].includes(o.pay_status);
+    run('UPDATE orders SET needs_check=0, pay_status=?, reserve_until=?, updated_at=? WHERE id=?', card ? 'pending' : o.pay_status, ['unpaid', 'pending'].includes(o.pay_status) && o.status === 'new' ? now() + (card ? st.HOLD.pay() : st.HOLD.fresh()) : o.reserve_until, now(), o.id);
+    if (card) st.moveOrder(o.id, 'awaiting_payment', 'наличие проверено'); event(o.id, 'Книги на месте'); o = get('SELECT * FROM orders WHERE id=?', o.id);
+    notifyBuyer(o, 'Книги на месте', 'Мы проверили: книги вас ждут.' + (card ? ` Оплатить ${money(total(o))} можно на странице заказа.` : '')); return o;
+  });
 }
 
 export function cancel(o, reason, by = 'buyer') {
@@ -99,8 +104,8 @@ export function cancel(o, reason, by = 'buyer') {
     o = get('SELECT * FROM orders WHERE id=?', o.id);
     if (o.status === 'cancelled') return o; if (!nextStatuses(o.status).includes('cancelled')) throw new UserError('Этот заказ уже нельзя отменить', 409);
     if (by === 'buyer' && !['new', 'confirmed'].includes(o.status)) throw new UserError('Заказ уже собран. Позвоните нам, и мы поможем с отменой.', 409);
-    giveBack(o); const ps = o.pay_status === 'paid' ? 'refund_needed' : o.pay_status === 'pending' ? 'unpaid' : o.pay_status;
-    run("UPDATE orders SET status='cancelled', pay_status=?, reserve_until=NULL, updated_at=? WHERE id=?", ps, now(), o.id); event(o.id, 'Заказ отменён' + (reason ? ': ' + reason : '')); bump('cancelled');
+    giveBack(o, o.status === 'shipped'); const ps = o.pay_status === 'paid' ? 'refund_needed' : o.pay_status === 'pending' ? 'unpaid' : o.pay_status;
+    run("UPDATE orders SET status='cancelled', pay_status=?, reserve_until=NULL, needs_check=0, updated_at=? WHERE id=?", ps, now(), o.id); event(o.id, 'Заказ отменён' + (reason ? ': ' + reason : '')); bump('cancelled');
     o = get('SELECT * FROM orders WHERE id=?', o.id); notifyBuyer(o, 'Заказ отменён', reason || 'Заказ отменён, книги вернулись на полку.' + (ps === 'refund_needed' ? ' Деньги вернём на ту же карту.' : ''));
     if (by === 'buyer') notifyOwner(`Покупатель отменил заказ ${o.number}`, ps === 'refund_needed' ? 'Заказ был оплачен: нужен возврат.' : ''); return o;
   });
@@ -109,15 +114,16 @@ export function setStatus(o, s, { track } = {}) {
   if (s === 'cancelled') return cancel(o, 'магазин отменил заказ', 'admin');
   return tx(() => {
     o = get('SELECT * FROM orders WHERE id=?', o.id); if (!nextStatuses(o.status).includes(s)) throw new UserError(`Из состояния «${STATUS[o.status]}» нельзя перейти в «${STATUS[s] || s}»`);
+    if (s === 'done' && o.pay_status !== 'paid') throw new UserError('Сначала отметьте, что деньги получены', 409); if (o.needs_check) throw new UserError('Сначала проверьте, что книга на месте', 409);
     if (track) run('UPDATE orders SET track=? WHERE id=?', clip(track, 60), o.id);
-    run('UPDATE orders SET status=?, updated_at=? WHERE id=?', s, now(), o.id); event(o.id, STATUS[s] + (track ? `, номер отправления ${clip(track, 60)}` : ''));
+    run('UPDATE orders SET status=?, reserve_until=CASE WHEN pay_method=\'card\' THEN reserve_until ELSE NULL END, updated_at=? WHERE id=?', s, now(), o.id); if (s === 'done') st.moveOrder(o.id, 'sold', 'заказ выполнен'); event(o.id, STATUS[s] + (track ? `, номер отправления ${clip(track, 60)}` : ''));
     o = get('SELECT * FROM orders WHERE id=?', o.id); notifyBuyer(o, STATUS[s], { confirmed: 'Мы проверили книги и готовим заказ.', packed: 'Книги упакованы.', shipped: 'Посылка в пути.' + (o.track ? ' Номер отправления: ' + o.track : ''), ready: 'Заказ можно забирать.', done: 'Спасибо за покупку.' }[s]); return o;
   });
 }
 export function setDeliveryPrice(o, price) {
   return tx(() => {
     o = get('SELECT * FROM orders WHERE id=?', o.id); if (['paid', 'refund_needed', 'refunded'].includes(o.pay_status)) throw new UserError('Заказ уже оплачен: сумму менять нельзя');
-    run('UPDATE orders SET delivery_price=?, pay_status=?, updated_at=? WHERE id=?', price, o.pay_method === 'card' ? 'pending' : o.pay_status, now(), o.id);
+    const card = o.pay_method === 'card' && !o.needs_check; run('UPDATE orders SET delivery_price=?, pay_status=?, reserve_until=?, updated_at=? WHERE id=?', price, card ? 'pending' : o.pay_status, card ? now() + st.HOLD.pay() : o.reserve_until, now(), o.id); if (card) st.moveOrder(o.id, 'awaiting_payment', 'назначена цена доставки');
     event(o.id, `Доставка: ${money(price)}. Всего к оплате ${money(o.goods + price)}`); o = get('SELECT * FROM orders WHERE id=?', o.id);
     notifyBuyer(o, 'Стоимость доставки', `Доставка стоит ${money(price)}, всего ${money(o.goods + price)}.` + (o.pay_method === 'card' ? ' Оплатить можно на странице заказа.' : '')); return o;
   });
@@ -128,19 +134,40 @@ export function markPaid(orderId, amount, how) {
   return tx(() => {
     const o = get('SELECT * FROM orders WHERE id=?', orderId); if (!o) throw new UserError('Заказ не найден', 404);
     if (['paid', 'refunded', 'refund_needed'].includes(o.pay_status)) return { order: o, repeat: true };
-    if (amount !== total(o)) throw new UserError('Сумма оплаты не совпадает с суммой заказа', 409);
+    if (o.needs_check && o.status !== 'cancelled') event(o.id, 'Оплата пришла раньше проверки наличия: проверьте полку', false); if (amount !== total(o)) throw new UserError('Сумма оплаты не совпадает с суммой заказа', 409);
     let ps = 'paid', msg = `Оплачено ${money(amount)} (${how})`;
     if (o.status === 'cancelled') { if (o.stock_held || takeAgain(o)) { run("UPDATE orders SET status='new' WHERE id=?", o.id); msg += '. Заказ восстановлен'; } else { ps = 'refund_needed'; msg += '. Книга уже продана, деньги нужно вернуть'; } }
-    run('UPDATE orders SET pay_status=?, reserve_until=NULL, updated_at=? WHERE id=?', ps, now(), o.id); event(o.id, msg); bump('paid_sum', amount);
+    if (ps === 'paid') st.moveOrder(o.id, 'paid', 'оплата получена'); run('UPDATE orders SET pay_status=?, reserve_until=NULL, updated_at=? WHERE id=?', ps, now(), o.id); event(o.id, msg); bump('paid_sum', amount);
     const n = get('SELECT * FROM orders WHERE id=?', o.id); notifyBuyer(n, ps === 'paid' ? 'Оплата получена' : 'Вернём оплату', ps === 'paid' ? `Получили ${money(amount)}. Готовим заказ.` : 'Оплата пришла после отмены, а книга уже продана. Мы вернём деньги.');
     notifyOwner(`Заказ ${n.number}: ${PAY_STATUS[ps].toLowerCase()}`, msg); return { order: n };
   });
 }
-export function markRefunded(orderId, amount, how) {
-  tx(() => { const o = get('SELECT * FROM orders WHERE id=?', orderId); if (!['paid', 'refund_needed'].includes(o.pay_status)) throw new UserError('Возвращать нечего'); run("UPDATE orders SET pay_status='refunded', updated_at=? WHERE id=?", now(), orderId); event(orderId, `Возвращено ${money(amount)} (${how})`); notifyBuyer(get('SELECT * FROM orders WHERE id=?', orderId), 'Деньги возвращены', `Мы вернули ${money(amount)}.`); });
+export function markRefunded(orderId, amount, how, quiet) {
+  tx(() => { const o = get('SELECT * FROM orders WHERE id=?', orderId); if (!['paid', 'refund_needed'].includes(o.pay_status)) throw new UserError('Возвращать нечего'); run("UPDATE orders SET pay_status='refunded', updated_at=? WHERE id=?", now(), orderId); if (!quiet) event(orderId, `Возвращено ${money(amount)} (${how})`); notifyBuyer(get('SELECT * FROM orders WHERE id=?', orderId), 'Деньги возвращены', `Мы вернули ${money(amount)}.`); });
 }
-/** Снимает резерв с заказов, которые не оплатили картой вовремя. */
+/** Снимает резерв: карточные заказы без оплаты и новые заказы, которые никто не подтвердил. */
 export function releaseExpired() {
-  const list = all("SELECT * FROM orders WHERE reserve_until IS NOT NULL AND reserve_until<? AND pay_status='pending' AND status<>'cancelled'", now());
-  for (const o of list) cancel(o, 'оплата не поступила за 30 минут', 'system'); return list.length;
+  const list = all("SELECT * FROM orders WHERE reserve_until IS NOT NULL AND reserve_until<? AND pay_status IN ('pending','unpaid') AND status<>'cancelled'", now()); let n = 0;
+  for (const o of list) try { cancel(o, o.pay_status === 'pending' ? 'оплата не поступила вовремя' : 'заказ не подтверждён вовремя', 'system'); n++; } catch (e) { console.error('Снятие резерва', o.number, e.message); } return n;
 }
+
+// ---------- возврат книги после выдачи ----------
+export const RETURN = { asked: 'Покупатель хочет вернуть', received: 'Книга у нас', closed: 'Закрыт', refused: 'Отказано' };
+export function askReturn(o, copyId, reason) {
+  return tx(() => {
+    const c = get("SELECT * FROM copies WHERE id=? AND order_id=? AND state='sold'", copyId, o.id); if (!c) throw new UserError('Эту книгу нельзя вернуть по этому заказу', 409);
+    if (get("SELECT 1 FROM returns WHERE copy_id=? AND order_id=? AND state IN ('asked','received')", c.id, o.id)) throw new UserError('Возврат этой книги уже оформляется', 409);
+    const price = c.price ?? get('SELECT price FROM order_items WHERE order_id=? AND book_id=?', o.id, c.book_id)?.price ?? 0, id = run('INSERT INTO returns(order_id,copy_id,reason,amount,created_at,updated_at) VALUES(?,?,?,?,?,?)', o.id, c.id, clip(reason, 500), price, now(), now()).lastInsertRowid; event(o.id, 'Оформлен возврат книги'); return Number(id);
+  });
+}
+/** received: книга приехала; stock / off: снова в продажу или снята; refused: возврат отклонён. */
+export function stepReturn(id, act) {
+  return tx(() => {
+    const t = get('SELECT * FROM returns WHERE id=?', id); if (!t) throw new UserError('Возврат не найден', 404); const c = get('SELECT * FROM copies WHERE id=?', t.copy_id), set = s => run('UPDATE returns SET state=?, updated_at=? WHERE id=?', s, now(), id);
+    if (act === 'received' && t.state === 'asked') { st.move(c, 'returned', 'возврат покупателя'); set('received'); event(t.order_id, 'Книга вернулась в магазин'); }
+    else if (act === 'refused' && t.state === 'asked') { set('refused'); event(t.order_id, 'В возврате отказано'); }
+    else if ((act === 'stock' || act === 'off') && t.state === 'received') { st.move(c, act === 'stock' ? 'available' : 'withdrawn', act === 'stock' ? 'после возврата снова в продаже' : 'после возврата снята с продажи', { order: null }); set('closed'); }
+    else throw new UserError('Сейчас так сделать нельзя', 409); dropFacets(); return t;
+  });
+}
+export const returnsOf = id => all('SELECT r.*, c.uid, c.state cstate, b.title, b.sku FROM returns r JOIN copies c ON c.id=r.copy_id JOIN books b ON b.id=c.book_id WHERE r.order_id=? ORDER BY r.id', id);
