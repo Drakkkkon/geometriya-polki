@@ -1,0 +1,28 @@
+{
+  "id": "geometriya-polki-shop",
+  "title": "Геометрия Полки, магазин",
+  "cwd": "shop",
+  "runtime": "node>=22",
+  "answer": "json",
+  "url": "http://127.0.0.1:8080",
+  "health": "/health",
+  "commands": {
+    "start": { "run": "node scripts/hub.js start --json", "title": "Запустить" },
+    "startPhone": { "run": "node scripts/hub.js start --phone --json", "title": "Запустить для телефона в той же сети" },
+    "stop": { "run": "node scripts/hub.js stop --json", "title": "Остановить" },
+    "status": { "run": "node scripts/hub.js status --json", "title": "Состояние" },
+    "preview": { "run": "node scripts/hub.js preview --json", "title": "Адреса для просмотра" },
+    "doctor": { "run": "node scripts/hub.js doctor --json", "title": "Диагностика" },
+    "testFast": { "run": "node scripts/hub.js test fast --json", "title": "Быстрая проверка", "heavy": false },
+    "test": { "run": "node scripts/hub.js test --json", "title": "Полная проверка", "heavy": true, "minutes": 3 },
+    "testBrowser": { "run": "node scripts/hub.js test browser --json", "title": "Проверка в браузере", "heavy": true, "minutes": 5 },
+    "testLoad": { "run": "node scripts/hub.js test load --json", "title": "Нагрузка", "heavy": true, "minutes": 15 },
+    "build": { "run": "node scripts/hub.js build --json", "title": "Сборка для Windows на своём компьютере", "heavy": true, "minutes": 5, "writes": ["shop/dist"] },
+    "backup": { "run": "node scripts/hub.js backup --json", "title": "Резервная копия" },
+    "history": { "run": "node scripts/hub.js history --json", "title": "История изменений" },
+    "deploy": { "run": "node scripts/hub.js deploy --json", "title": "Обновить сервер", "confirm": "--yes" },
+    "rollback": { "run": "node scripts/hub.js rollback --json", "title": "Вернуть базу из копии", "confirm": "--yes" }
+  },
+  "neverDelete": ["shop/data"],
+  "secrets": ["shop/.env"]
+}

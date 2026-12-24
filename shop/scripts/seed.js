@@ -30,6 +30,8 @@ export async function seed(log = () => {}) {
     for (const [k, v] of Object.entries(SETTINGS)) if (!get('SELECT 1 FROM settings WHERE key=?', k)) setSetting(k, v); setSetting('stock_source', 'Каталог и наличие перенесены из «Геометрии Полки» 1.17: снимок oldbook.kz от 14 ноября 2026 года.');
     CATS.forEach((c, i) => run('INSERT OR IGNORE INTO categories(slug,name,name_kk,name_en,pos) VALUES(?,?,?,?,?)', ...c, i));
     [['pickup', 'Самовывоз, Алматы', 'ул. Уалиханова, 83', 0, 0, 0], ['courier', 'Курьер по Алматы', '', null, 1, 1], ['kazpost', 'Казпочта по Казахстану', 'Цена зависит от веса и адреса', null, 1, 2]].forEach(m => run('INSERT OR IGNORE INTO delivery_methods(code,title,note,price,need_address,pos) VALUES(?,?,?,?,?,?)', ...m));
+    // Способы, которые названы на oldbook.kz. Выключены и без цен: условия вписывает владелец.
+    [['cdek', 'СДЭК'], ['yandex', 'Яндекс или inDriver по Алматы'], ['ozonwb', 'Через Ozon или Wildberries'], ['flip', 'Через Flip']].forEach(([c, t], i) => run('INSERT OR IGNORE INTO delivery_methods(code,title,note,price,need_address,pos,active) VALUES(?,?,?,NULL,1,?,0)', c, t, '', 10 + i));
   });
   const catId = s => get('SELECT id FROM categories WHERE slug=?', s).id, by = new Map(); for (const b of list) by.has(b.sku) ? by.get(b.sku).push(b) : by.set(b.sku, [b]);
   let n = 0; const groups = [...by.entries()].sort((x, y) => +x[0] - +y[0]), base = now() - groups.length * 60e3, cab = CATS.map(() => []);

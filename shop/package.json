@@ -1,7 +1,7 @@
 {
   "name": "geometriya-polki-shop",
-  "version": "2.0.0-beta.1",
-  "description": "Геометрия Полки 2.0: книжный интернет-магазин",
+  "version": "2.1.0-beta.1",
+  "description": "Геометрия Полки 2.1: книжный интернет-магазин",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,12 +10,15 @@
   "scripts": {
     "start": "node server.js",
     "setup": "node scripts/setup.js",
-    "test": "node --test test/unit.test.js test/shop.test.js",
+    "test": "node --test test/unit.test.js test/shop.test.js test/audit.test.js test/v21.test.js test/i18n.test.js test/backup.test.js",
     "test:e2e": "node test/e2e.js",
     "test:load": "node test/load.js",
     "backup": "node scripts/backup.js",
     "restore": "node scripts/restore.js",
-    "import": "node scripts/import-folder.js"
+    "import": "node scripts/import-folder.js",
+    "build:windows": "node scripts/build-windows.js",
+    "doctor": "node scripts/hub.js doctor",
+    "ocr:models": "node scripts/ocr-models.js"
   },
   "dependencies": {
     "jszip": "^3.10.2",
@@ -26,6 +29,7 @@
     "@tesseract.js-data/eng": "^1.0.0",
     "@tesseract.js-data/kaz": "^1.0.0",
     "@tesseract.js-data/rus": "^1.0.0",
+    "onnxruntime-node": "^1.31.1",
     "tesseract.js": "^7.0.0",
     "zxing-wasm": "^3.1.9"
   },

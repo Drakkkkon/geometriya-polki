@@ -13,13 +13,13 @@ export const WIDTHS = [200, 400, 800, 1600];
 /** JPEG обязан кончаться меткой FF D9 (после неё у некоторых камер бывают нули). Оборванная передача её не имеет. */
 export function whole(buf) { if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return buf.length > 0; let i = buf.length; while (i > 2 && buf[i - 1] === 0) i--; return buf[i - 2] === 0xff && buf[i - 1] === 0xd9 || buf.subarray(-65536).includes(Buffer.from([0xff, 0xd9])); }
 /** Проверяет файл по содержимому, а не по имени, и готовит лёгкие копии. Оригинал остаётся нетронутым вне папки сайта. */
-export async function process(buf, kind) {
+export async function process(buf, kind, same) {
   let meta; if (!whole(buf)) throw new UserError('Фотография загрузилась не полностью');
   try { meta = await sharp(buf, { limitInputPixels: 120e6, failOn: 'error' }).metadata(); } catch { throw new UserError('Файл не похож на фотографию'); }
   if (!FORMATS[meta.format] || (meta.pages || 1) > 1) throw new UserError('Подходят фотографии JPG, PNG, WebP и TIFF');
   const turned = (meta.orientation || 1) >= 5, w = turned ? meta.height : meta.width, h = turned ? meta.width : meta.height;
   if (Math.min(w, h) < 6 || Math.max(w, h) < 40) throw new UserError('Фотография слишком маленькая');
-  const key = sha256(token(24)).slice(0, 20), dir = path.join(cfg.data, 'media', key.slice(0, 2)); await fs.promises.mkdir(dir, { recursive: true });
+  const key = same || sha256(token(24)).slice(0, 20), dir = path.join(cfg.data, 'media', key.slice(0, 2)); await fs.promises.mkdir(dir, { recursive: true });
   const base = sharp(buf, { limitInputPixels: 120e6 }).rotate().toColourspace('srgb'), out = [];
   if (kind === 'spine') { for (const s of [360, 800]) out.push(base.clone().resize({ height: s, withoutEnlargement: true }).webp({ quality: 78 }).toFile(path.join(dir, `${key}-${s}.webp`))); }
   else {
@@ -67,3 +67,14 @@ export function makeMain(photoId) {
 export function removePhoto(photoId) { const p = get('SELECT * FROM photos WHERE id=?', photoId); if (!p) return; run('DELETE FROM photos WHERE id=?', photoId); syncBook(p.book_id); dropFiles(p.key); return p.book_id; }
 function dropFiles(key) { if (get('SELECT 1 FROM photos WHERE key=?', key)) return; const d = path.join(cfg.data, 'media', key.slice(0, 2)); try { for (const f of fs.readdirSync(d)) if (f.startsWith(key + '-')) fs.unlinkSync(path.join(d, f)); } catch {} }
 export const originalPath = p => path.join(cfg.data, 'originals', p.original);
+
+/** Лёгкие копии можно в любой момент сделать заново из оригиналов: после восстановления на новом компьютере. */
+export async function rebuildMedia(say = () => {}) {
+  const L = all('SELECT * FROM photos'), r = { made: 0, ok: 0, lost: [], broken: [] };
+  for (const p of L) {
+    const dir = path.join(cfg.data, 'media', p.key.slice(0, 2)); let have = []; try { have = (await fs.promises.readdir(dir)).filter(f => f.startsWith(p.key + '-')); } catch {}
+    if (have.length) { r.ok++; continue; } let buf; try { buf = await fs.promises.readFile(originalPath(p)); } catch { r.lost.push(p.original); continue; }
+    if (sha256(buf) !== p.sha) { r.broken.push(p.original); continue; } await process(buf, p.kind, p.key); if (++r.made % 100 === 0) say(r.made, L.length);
+  }
+  return r;
+}

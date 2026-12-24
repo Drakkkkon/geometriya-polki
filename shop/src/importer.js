@@ -6,6 +6,7 @@ import { clip, slugify, UserError, isbn13 } from './util.js';
 import { saveBook, photosOf } from './catalog.js';
 import { addPhoto, originalPath, setKind } from './photos.js';
 import * as ocr from './ocr.js';
+import { sim } from './biblio.js';
 
 export const IMG = /\.(jpe?g|png|webp|tiff?)$/i;
 const KINDS = [['front', /^(front|cover|облож|лицо|перед|1[-_ ]?облож)/i], ['spine', /^(spine|кореш)/i], ['back', /^(back|зад|оборот)/i], ['title', /^(title|титул)/i], ['page', /^(page|стр|разворот|дефект|надпис|штамп)/i]];
@@ -31,6 +32,11 @@ export async function receive(folder, name, buf) {
   const r = await addPhoto(it.book_id, buf, { kind, pos: have.length + (n ? 0 : 0), name }); run('UPDATE import_items SET updated_at=? WHERE id=?', now(), it.id);
   return { ...r, kind, book: it.book_id, item: it.id };
 }
+/** Сверяет прочитанное со справочниками магазина: «Атамура» → «Атамұра», если такое издательство уже есть и отличие в букву-две. */
+export function refine(g) {
+  const near = (tbl, v) => { if (!v || v.length < 5) return null; let best = null, k = .84; for (const x of all(`SELECT name FROM ${tbl}`)) { if (Math.abs(x.name.length - v.length) > 3) continue; const s = sim(x.name, v); if (s > k || s === 1) { k = s; best = x.name; } } return best; };
+  for (const [k, t] of [['publisher', 'publishers'], ['author', 'authors']]) { const n = near(t, g[k]); if (n && n !== g[k]) { g[k] = n; g.from[k] += ', написание из справочника'; } } return g;
+}
 /** Закрывает папку и читает титул и штрихкод. Поля черновика заполняются только пустые. */
 export async function finish(itemId, { useOcr = true } = {}) {
   const it = get('SELECT * FROM import_items WHERE id=?', itemId); if (!it) throw new UserError('Папка не найдена', 404);
@@ -38,7 +44,9 @@ export async function finish(itemId, { useOcr = true } = {}) {
   if (useOcr) try {
     const rd = p => fs.promises.readFile(originalPath(p)); // штрихкод обычно сзади, текст на титуле
     for (const p of [...ph].sort((a, b) => (b.kind === 'back') - (a.kind === 'back')).slice(0, 12)) { if (p.kind === 'spine') continue; const i = await ocr.barcode(await rd(p)); if (i) { g.isbn = i; g.isbn_from = 'штрихкод'; break; } }
-    const title = ph.find(p => p.kind === 'title') || ph.find(p => p.kind === 'extra' || p.kind === 'page') || ph.find(p => p.kind === 'front'); if (title) g = { ...ocr.guess(await ocr.readText(await rd(title))), ...g };
+    // Сведения о книге стоят на титуле и на его обороте, поэтому читаем первые страницы, а не один снимок. Обложка: если страниц нет.
+    const inner = ph.filter(p => p.kind === 'title').concat(ph.filter(p => p.kind === 'page' || p.kind === 'extra').sort((a, b) => a.pos - b.pos || a.id - b.id)).slice(0, 5), use = inner.length ? inner : ph.filter(p => p.kind === 'front').slice(0, 1);
+    if (use.length) { const d = await ocr.describeBook(await Promise.all(use.map(async p => ({ kind: p.kind, buf: await rd(p) })))); if (g.isbn) { d.from.isbn = 'штрихкод'; d.sure.isbn = true; } g = refine({ ...d, ...g }); }
   } catch (e) { error = e instanceof UserError ? e.message : 'Распознать не удалось'; if (!(e instanceof UserError)) console.error('OCR', e); }
   run("UPDATE import_items SET status=CASE WHEN status='published' THEN status ELSE 'draft' END, ocr=?, updated_at=? WHERE id=?", JSON.stringify({ ...g, ...(error ? { error } : {}) }), now(), it.id); review(it.id);
   return g;

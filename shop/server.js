@@ -8,7 +8,7 @@ import { errorPage, activeLocales } from './src/layout.js';
 import { UserError } from './src/util.js';
 import { releaseExpired } from './src/orders.js';
 import { flush } from './src/notify.js';
-import { autoBackup } from './src/backup.js';
+import { autoBackup, autoMirror } from './src/backup.js';
 
 process.removeAllListeners('warning'); process.on('warning', w => { if (!/SQLite/.test(w.message)) console.warn(w); });
 const done = migrate(); if (done.length) console.log('База обновлена:', done.join(', '));
@@ -28,6 +28,6 @@ server.listen(cfg.port, cfg.host, () => {
   if (!get('SELECT 1 FROM admins')) console.log('Создайте вход в админку: npm run setup');
 });
 const every = (ms, f) => setInterval(async () => { try { await f(); } catch (e) { console.error('Фоновая задача:', e); } }, ms).unref();
-every(60e3, releaseExpired); every(20e3, flush); every(3600e3, autoBackup); every(60e3, () => actor.run('сверка', () => patrol())); if (cfg.photopost) every(10e3, () => actor.run('Фотопочта', () => scanPhotopost(cfg.photopost))); every(3600e3, () => db.exec('PRAGMA optimize'));
+every(60e3, releaseExpired); every(20e3, flush); every(3600e3, autoBackup); every(1800e3, () => autoMirror()); every(60e3, () => actor.run('сверка', () => patrol())); if (cfg.photopost) every(10e3, () => actor.run('Фотопочта', () => scanPhotopost(cfg.photopost, { quiet: cfg.quiet * 1000 }))); every(3600e3, () => db.exec('PRAGMA optimize'));
 const stop = () => { server.close(() => process.exit(0)); server.closeIdleConnections(); setTimeout(() => process.exit(0), 8000).unref(); };
 process.on('SIGTERM', stop); process.on('SIGINT', stop);

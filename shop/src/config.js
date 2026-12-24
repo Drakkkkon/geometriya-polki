@@ -22,6 +22,7 @@ export const cfg = {
   tg: { token: e.TELEGRAM_BOT_TOKEN || '', chat: e.TELEGRAM_CHAT_ID || '' },
   gate: e.SITE_PASSWORD || '', // пароль закрытой проверочной версии
   photopost: e.PHOTOPOST_DIR || '', // папка, куда «Фотопочта» складывает снимки
+  quiet: +(e.PHOTOPOST_QUIET || 180), // сколько секунд папка должна молчать, чтобы книга считалась снятой
   mirror: e.BACKUP_MIRROR || '', // вторая папка для копий: другой диск или сетевая папка
   limitScale: +(e.RATE_LIMIT_SCALE || 1)
 };
