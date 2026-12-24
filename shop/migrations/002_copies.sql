@@ -76,3 +76,5 @@ CREATE TABLE import_files(folder TEXT NOT NULL, name TEXT NOT NULL, size INTEGER
 DROP TABLE books_fts;
 CREATE VIRTUAL TABLE books_fts USING fts5(title, author, publisher, codes, descr, alt, tokenize="unicode61 remove_diacritics 0", prefix='2 3');
 CREATE INDEX b_work ON books(author_text, title);
+
+ALTER TABLE cabinets ADD COLUMN hall TEXT NOT NULL DEFAULT '';

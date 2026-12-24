@@ -35,17 +35,17 @@ export function room({ admin = false } = {}) {
     FROM placements p JOIN books b ON b.id=p.book_id WHERE b.status='published' AND b.stock>0 ORDER BY p.cabinet_id,p.row,p.pos`);
   const backs = new Map(all("SELECT book_id,min(key) key FROM photos WHERE kind='back' GROUP BY 1").map(r => [r.book_id, r.key]));
   return cabinets(!admin).map(c => ({
-    id: c.id, slug: c.slug, title: c.title, title_kk: c.title_kk, title_en: c.title_en, note: c.note, rows: Array.from({ length: c.rows }, (_, i) => {
+    id: c.id, slug: c.slug, title: c.title, title_kk: c.title_kk, title_en: c.title_en, hall: c.hall, note: c.note, rows: Array.from({ length: c.rows }, (_, i) => {
       const r = layRow(rows.filter(b => b.cabinet_id === c.id && b.row === i));
       return { used: Math.round(r.used), items: r.items.map(it => ({ id: it.b.id, v: it.v, kind: it.kind, x: +it.x.toFixed(1), y: +it.y.toFixed(1), w: +it.w.toFixed(1), h: +it.h.toFixed(1), spine: spines.get(it.b.id + ':' + it.v) || null, book: it.b, back: backs.get(it.b.id) || null })) };
     })
   }));
 }
 /** Данные для сцены в браузере. */
-export function roomData({ name = k => k.title, cond = x => x, base = '' } = {}) {
+export function roomData({ hall, name = k => k.title, cond = x => x, base = '' } = {}) {
   const books = {};
-  const cabs = room().map(c => ({ t: name(c), s: c.slug, r: c.rows.map(r => r.items.map(i => {
-    const b = i.book; books[b.id] ||= { u: base + '/book/' + b.slug, t: b.title, a: b.author, p: b.price, d: [b.h || 210, b.w || 140, b.t || 35], c: b.color || '#6b5a48', f: b.cover, k: i.back, y: b.year, q: b.cond && cond(b.cond), n: b.volumes, sku: b.sku, x: b.adult, sp: i.spine };
+  const cabs = room().filter((c, i) => !hall || (hall === '*8' ? i < 8 : c.hall === hall)).map(c => ({ t: name(c), s: c.slug, r: c.rows.map(r => r.items.map(i => {
+    const b = i.book; books[b.id] ||= { u: base + '/book/' + b.slug, t: b.title, a: b.author, p: b.price, d: [b.h || 210, b.w || 140, b.t || 35], c: b.color || '#6b5a48', f: b.cover, k: i.back, y: b.year, q: b.cond && cond(b.cond), n: b.volumes, sku: b.sku, x: b.adult, bd: b.binding, sp: i.spine };
     return [b.id, i.v, i.kind[0], i.x, i.y, i.w, i.h, i.spine];
   })) }));
   return { W: SHELF.W, H: SHELF.H, D: SHELF.D, cabs, books };

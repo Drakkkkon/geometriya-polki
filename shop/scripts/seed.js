@@ -47,7 +47,7 @@ export async function seed(log = () => {}) {
   const col = (slug, title, descr, o) => run('INSERT OR IGNORE INTO collections(slug,title,descr,year_max,category_id,price_max,pos) VALUES(?,?,?,?,?,?,?)', slug, title, descr, o.y ?? null, o.c ?? null, o.p ?? null, o.n);
   col('do-1970-goda', 'Изданы до 1970 года', 'Старые издания из каталога, от самых ранних.', { y: 1969, n: 0 }); col('kazakhstan', 'О Казахстане и на казахском', 'История, проза и стихи Казахстана.', { c: catId('kazakhstan'), n: 1 }); col('do-1500-tenge', 'Книги до 1500 ₸', '', { p: 1500, n: 2 }); col('detyam', 'Детям и подросткам', '', { c: catId('detyam'), n: 3 });
   const CAB = [['kazakhstan', 'Казахстан', [0], 2], ['proza', 'Проза и классика', [1], 3], ['fantastika', 'Фантастика и детективы', [2], 2], ['poeziya-istoriya', 'Поэзия, история, искусство', [3, 4], 2], ['detyam', 'Детям и подросткам', [5], 2]];
-  CAB.forEach(([slug, title, t, rows], i) => { run('INSERT OR IGNORE INTO cabinets(slug,title,rows,pos) VALUES(?,?,?,?)', slug, title, rows, i); arrange(get('SELECT id FROM cabinets WHERE slug=?', slug).id, t.flatMap(k => cab[k])); });
+  CAB.forEach(([slug, title, t, rows], i) => { run('INSERT OR IGNORE INTO cabinets(slug,title,rows,pos,hall) VALUES(?,?,?,?,?)', slug, title, rows, i, ['Казахстан', 'Литература', 'Литература', 'Литература', 'Детская'][i]); arrange(get('SELECT id FROM cabinets WHERE slug=?', slug).id, t.flatMap(k => cab[k])); });
   setSetting('seeded', '1'); log(`Перенесено книг: ${n}`); return n;
 }
 if (import.meta.url === 'file://' + process.argv[1]) { const { migrate } = await import('../src/db.js'); migrate(); await seed(console.log); process.exit(0); }

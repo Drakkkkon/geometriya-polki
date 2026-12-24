@@ -1,7 +1,7 @@
 import { cfg } from './config.js';
 import { all, get, run, tx, now, setting, bump } from './db.js';
 import { route, limit, asset } from './http.js';
-import { html, raw, jsonSafe, money, plural, int, clip, phoneKz, dateRu, token, UserError, norm, _, lang } from './util.js';
+import { html, raw, jsonSafe, money, plural, int, clip, phoneKz, dateRu, token, UserError, norm, slugify, _, lang } from './util.js';
 import * as cat from './catalog.js';
 import * as ord from './orders.js';
 import * as pay from './payments/index.js';
@@ -18,18 +18,18 @@ const nBooks = n => `${String(n).replace(/\B(?=(\d{3})+$)/g, '\u00a0')} ${plural
 function roomHtml(c, cabs, { eager = 1 } = {}) {
   const tall = Math.max(...cabs.map(k => k.rows.length)); // ниже открытых полок у невысоких шкафов дверцы
   return html`<div class="room" id="room" tabindex="0" role="region" aria-label="Книжные шкафы, прокручиваются вбок"><div class="room-track">
-${cabs.map((k, ki) => html`<section class="cab" id="cab-${k.slug}" aria-label="${nm(k, 'title')}"><div class="cab-cornice"></div><div class="cab-frieze"><h2 class="plate">${nm(k, 'title')}</h2></div>
+${cabs.map((k, ki) => html`<section class="cab" id="cab-${k.slug}" aria-label="${nm(k, 'title')}"><i class="cab-lamp" aria-hidden="true"></i><div class="cab-cornice"></div><div class="cab-frieze"><h2 class="plate">${nm(k, 'title')}</h2></div>
 <div class="cab-body">${k.rows.map(r => html`<div class="row"><div class="row-in">${r.items.map(i => {
     const b = i.book, st = `--x:${i.x};--y:${i.y};--w:${i.w};--h:${i.h};--c:${b.color || '#6b5a48'}`, lazy = ki < eager ? '' : raw('loading="lazy"');
     const img = i.kind === 'face' ? (b.cover ? html`<img src="${url(b.cover, 200)}" srcset="${srcset(b.cover, 520)}" sizes="100px" alt="" ${lazy} decoding="async">` : '') : i.spine ? html`<img src="${url(i.spine, 360)}" alt="" ${lazy} decoding="async">` : html`<span class="spine-t">${b.title}</span>`;
-    return html`<a class="bk ${i.kind}" href="${L(c, '/book/' + b.slug)}" data-b="${b.id}" data-v="${i.v}" style="${st}" aria-label="${b.title}${b.author ? ', ' + b.author : ''}${b.price ? ', ' + money(b.price) : ''}">${img}</a>`; })}</div></div>`)}${k.rows.length < tall ? html`<div class="cab-doors" style="--n:${tall - k.rows.length}"><i></i><i></i></div>` : ''}</div><div class="cab-base"></div></section>`)}
+    return html`<a class="bk ${i.kind}${b.binding === 'hard' ? ' hard' : ''}${b.year && b.year < 1992 ? ' old' : ''}" href="${L(c, '/book/' + b.slug)}" data-b="${b.id}" data-v="${i.v}" style="${st}" aria-label="${b.title}${b.author ? ', ' + b.author : ''}${b.price ? ', ' + money(b.price) : ''}">${img}</a>`; })}</div></div>`)}${k.rows.length < tall ? html`<div class="cab-doors" style="--n:${tall - k.rows.length}"><i></i><i></i></div>` : ''}</div><div class="cab-base"></div></section>`)}
 </div></div>`;
 }
 const roomTools = html`<div class="room-tools" hidden><button type="button" data-room="prev" aria-label="Шкаф левее">‹</button><button type="button" data-room="next" aria-label="Шкаф правее">›</button><button type="button" data-room="in" aria-label="Подойти ближе">+</button><button type="button" data-room="out" aria-label="Отойти">−</button></div>`;
-const roomJson = () => html`<script type="application/json" id="room-data">${cat.memo('roomjson' + lang(), () => jsonSafe(roomData({ name: k => nm(k, 'title'), cond: _, base: lang() === 'ru' ? '' : '/' + lang() })))}</script>`;
+const roomJson = hall => html`<script type="application/json" id="room-data">${cat.memo('roomjson' + lang() + (hall || ''), () => jsonSafe(roomData({ hall, name: k => nm(k, 'title'), cond: _, base: lang() === 'ru' ? '' : '/' + lang() })))}</script>`;
 
 route('GET', '/', c => {
-  const cabs = cat.memo('room', room), n = cat.count({}), fresh = cat.memo('fresh', () => cat.find({}, { limit: 12 })), cols = cat.memo('cols', () => all('SELECT * FROM collections WHERE visible=1 ORDER BY pos,id').map(k => ({ k, b: cat.collectionBooks(k, 7) })).filter(x => x.b.length > 2));
+  const cabs = cat.memo('room', room).slice(0, 8), n = cat.count({}), fresh = cat.memo('fresh', () => cat.find({}, { limit: 12 })), cols = cat.memo('cols', () => all('SELECT * FROM collections WHERE visible=1 ORDER BY pos,id').map(k => ({ k, b: cat.collectionBooks(k, 7) })).filter(x => x.b.length > 2));
   const rare = cat.memo('rare', () => cat.find({ rare: 1 }, { limit: 12 })), pop = cat.memo('pop', () => all(`SELECT ${cat.CARD} FROM books b WHERE b.status='published' AND b.stock>0 AND b.views>=5 ORDER BY b.views DESC, b.id LIMIT 12`));
   const favs = c.cookies.gp_v ? all('SELECT b.* FROM favorites f JOIN books b ON b.id=f.book_id WHERE f.visitor=? ORDER BY f.at DESC LIMIT 3', c.visitor) : [], rec = [...new Map(favs.flatMap(b => cat.related(b, 5)).map(b => [b.id, b])).values()].slice(0, 12);
   const phone = setting('phone'); bump('visit_home');
@@ -37,7 +37,7 @@ route('GET', '/', c => {
     ld: [{ '@type': 'BookStore', '@id': cfg.base + '/#shop', name: setting('shop_name'), url: cfg.base + '/', telephone: phone, email: setting('email'), address: { '@type': 'PostalAddress', streetAddress: setting('street'), addressLocality: setting('city'), addressCountry: 'KZ' }, currenciesAccepted: 'KZT' },
       { '@type': 'WebSite', url: cfg.base + '/', name: setting('shop_name'), potentialAction: { '@type': 'SearchAction', target: cfg.base + '/catalog?q={search_term_string}', 'query-input': 'required name=search_term_string' } }],
     body: html`<section class="hall"><div class="hall-head"><h1>${sett('hero_title')}</h1><p>${_('{0} в {1}. Нажмите на корешок, и книга повернётся к вам обложкой.', nBooks(n), `${cabs.length} ${plural(cabs.length, 'шкафу', 'шкафах', 'шкафах')}`)}</p></div>
-${roomHtml(c, cabs)}${roomTools}</section>${roomJson()}
+${roomHtml(c, cabs)}${roomTools}</section>${roomJson('*8')}
 ${wrap(html`<section class="sec"><div class="sec-h"><h2>${t(c.lang, 'newest')}</h2><a href="${L(c, '/catalog')}">Весь каталог</a></div>${cards(c, fresh)}</section>
 ${rare.length ? html`<section class="sec"><div class="sec-h"><h2>Редкие и коллекционные</h2><a href="${L(c, '/catalog?rare=1')}">Все редкие</a></div>${cards(c, rare)}</section>` : ''}
 ${rec.length ? html`<section class="sec"><div class="sec-h"><h2>К вашему избранному</h2></div>${cards(c, rec)}</section>` : ''}
@@ -52,11 +52,12 @@ const colRow = (c, k, b) => html`<article class="col"><div><h3><a href="${L(c, '
 const catCounts = () => cat.memo('cats', () => all(`SELECT c.id,c.slug,c.name,c.name_kk,c.name_en,(SELECT count(*) FROM books b WHERE b.status='published' AND b.stock>0 AND b.category_id IN (SELECT id FROM categories x WHERE x.id=c.id OR x.parent_id=c.id)) n FROM categories c WHERE c.parent_id IS NULL ORDER BY c.pos,c.name`).filter(x => x.n));
 
 route('GET', '/shelves', c => {
-  const cabs = cat.memo('room', room);
+  // Шкафы собраны в залы. Пока шкафов мало, видны все сразу; больше восьми: по одному залу, иначе страница стала бы тяжёлой.
+  const every = cat.memo('room', room), halls = [...new Set(every.map(k => k.hall).filter(Boolean))], pick = halls.find(h => slugify(h) === c.q.get('hall')), hall = pick || (every.length > 8 && halls.length > 1 ? every[0].hall || halls[0] : null), cabs = hall ? every.filter(k => k.hall === hall) : every;
   page(c, { title: _('Книжные шкафы: {0}', sett('shop_name')), descr: _('Пройдите вдоль шкафов, достаньте книгу с полки и рассмотрите её со всех сторон.'), canonical: '/shelves', cls: 'has-room full-room', room: true, scripts: ['js/room.js'], ld: [crumbsLd([[_('Шкафы')]])],
-    body: html`<section class="hall hall-full" data-three="${asset('js/three.min.js')}" data-room3d="${asset('js/room3d.js')}" data-wood="${asset('img/wood.jpg')}"><h1 class="sr">Книжные шкафы</h1>
-<nav class="cab-tabs" aria-label="Шкафы">${cabs.map(k => html`<a href="#cab-${k.slug}">${nm(k, 'title')}</a>`)}</nav>${roomHtml(c, cabs, { eager: 2 })}${roomTools}
-<div class="room-mode" role="group" aria-label="Вид магазина"><button type="button" data-mode="3d" hidden>Зал в 3D</button><button type="button" data-mode="flat" aria-pressed="true">Шкафы</button><a href="${L(c, '/catalog')}">Каталог</a></div></section>${roomJson()}` });
+    body: html`<section class="hall hall-full" data-three="${asset('js/three.min.js')}" data-room3d="${asset('js/room3d.js')}" data-wood="${asset('img/walnut.webp')}" data-cane="${asset('img/cane.webp')}"><h1 class="sr">Книжные шкафы</h1>
+<div class="hall-nav">${halls.length > 1 ? html`<ul class="halls" aria-label="${_('Залы')}">${every.length <= 8 ? html`<li><a href="${L(c, '/shelves')}" ${hall ? '' : raw('aria-current="page"')}>${_('Все залы')}</a></li>` : ''}${halls.map(h => html`<li><a href="${L(c, '/shelves?hall=' + slugify(h))}" ${h === hall ? raw('aria-current="page"') : ''}>${_(h)}</a></li>`)}</ul>` : ''}<nav class="cab-tabs" aria-label="Шкафы">${cabs.map(k => html`<a href="#cab-${k.slug}">${nm(k, 'title')}</a>`)}</nav></div>${roomHtml(c, cabs, { eager: 2 })}${roomTools}
+<div class="room-mode" role="group" aria-label="Вид магазина"><button type="button" data-mode="3d" hidden>Зал в 3D</button><button type="button" data-mode="flat" aria-pressed="true">Шкафы</button><a href="${L(c, '/catalog')}">Каталог</a><button type="button" class="sw" data-light aria-pressed="false">День</button><button type="button" data-lite aria-pressed="false">Лёгкий вид</button></div></section>${roomJson(hall)}` });
 });
 
 // ---------- каталог ----------
