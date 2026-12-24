@@ -14,7 +14,7 @@
   const AT = { board: [10, 4, 556, 58], edge: [14, 66, 560, 93], back: [740, 30, 1150, 122], frieze: [6, 126, 676, 202], corn: [4, 98, 700, 118], plank: [20, 213, 1180, 233] };
 
   function start(o) {
-    const { hall, data, take, media } = o, cv = document.createElement('canvas'); cv.className = 'gl'; cv.tabIndex = 0; cv.setAttribute('role', 'application'); cv.setAttribute('aria-label', 'Книжный зал. Стрелки: соседний шкаф, плюс и минус: ближе и дальше. Все книги есть и в обычном каталоге.');
+    const { hall, data, take, media } = o, cv = document.createElement('canvas'); cv.className = 'gl'; cv.tabIndex = 0; cv.setAttribute('role', 'application'); cv.setAttribute('aria-label', window.gpT('Книжный зал. Стрелки: соседний шкаф, плюс и минус: ближе и дальше. Все книги есть и в обычном каталоге.'));
     const tip = document.createElement('div'); tip.className = 'gl-tip'; tip.hidden = true; if (T.ColorManagement) T.ColorManagement.enabled = false;
     const R = new T.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' }); R.outputColorSpace = T.LinearSRGBColorSpace; let pr = Math.min(devicePixelRatio || 1, 2); R.setPixelRatio(pr); hall.append(cv, tip);
     const scene = new T.Scene(), cam = new T.PerspectiveCamera(30, 1, 60, 14000), n = data.cabs.length, rows = Math.max(...data.cabs.map(c => c.r.length)), HT = BASE + rows * (ROW + LIP) + FRIEZE + CORN, lampY = HT + 190; scene.background = new T.Color(0x1c2d27);

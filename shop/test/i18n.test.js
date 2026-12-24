@@ -1,0 +1,25 @@
+// Обходит все страницы покупателя по-казахски и по-английски, оформляет, оплачивает и отменяет заказ. Любая русская строка без перевода: ошибка.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { boot, Client } from './helpers.js';
+import { DICT, CLIENT } from '../src/i18n-dict.js';
+
+test('в переводах те же места для чисел, что и в русской строке', () => { for (const [k, v] of Object.entries(DICT)) { assert.equal(v.length, 2, k); const n = s => [...new Set(s.match(/\{\d\}/g) || [])].sort().join(); for (const t of v) { assert.ok(t.trim(), k); assert.equal(n(t), n(k), k + ' → ' + t); } } for (const k of CLIENT) assert.ok(DICT[k], k); });
+test('на страницах покупателя нет русских строк без перевода', async () => {
+  const S = await boot({ I18N_DEBUG: '1' }); const d = new DatabaseSync(S.dir + '/shop.db');
+d.exec("INSERT INTO delivery_methods(code,title,price,need_address,pos) VALUES('pickup','Самовывоз, Алматы',0,0,0),('courier','Курьер по Алматы',1500,1,1),('kazpost','Казпочта по Казахстану',NULL,1,2) ON CONFLICT DO NOTHING; INSERT INTO categories(slug,name,name_kk,name_en) VALUES('proza','Проза','Проза','Fiction'); INSERT INTO cabinets(slug,title,title_kk,title_en,rows) VALUES('proza','Проза','Проза','Fiction',2);INSERT INTO settings VALUES('locales','ru,kk,en'),('shop_name','Shop') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+await S.stop(); await S.restart(); const A = new Client(S.base); await A.get('/admin/login'); await A.post('/admin/login', { _csrf: A.key(), login: 'admin', pass: 'parol-dlya-testa' }); await A.get('/admin'); const k = A.key();
+const book = async o => { const r = await A.post('/admin/books/new', { _csrf: k, title: 'Kitap', sku: 'M' + Math.random().toString(36).slice(2, 8), stock: '1', price: '5000', status: 'published', category_id: 1, cond: 'Хорошее', binding: 'hard', lang: 'ru', h: '200', w: '130', t: '20', authors: 'Abay', ...o }); return +/books\/(\d+)/.exec(r.headers.get('location'))[1]; };
+for (const l of ['kk', 'en']) {
+  const a = await book({ volumes: '3', volumes_total: '5', vol_label: '1-3', set_kind: 'part', weight: '300', defects: 'x' }), b = await book({ price: '', no_isbn: '1' }), c = await book({ title: 'Kitap 2', stock: '3' }), f = await book({ cond: 'Отличное', binding: 'soft', lang: 'kk' });
+  d.exec("INSERT INTO listings(channel,book_id) VALUES('oldbook'," + c + ") ON CONFLICT DO NOTHING");
+  const x = new Client(S.base); const p = '/' + l; for (const u of ['', '/shelves', '/catalog', '/catalog?view=list&sold=1', '/catalog?q=zzz', '/catalog?q=kitap&page=2', '/collections', '/about', '/delivery', '/privacy', '/orders', '/cart', '/favorites', '/category/proza', '/author/abay', '/nope', '/checkout']) await x.get(p + u);
+  for (const id of [a, b, c, f]) await x.get(p + '/book/' + d.prepare('SELECT slug FROM books WHERE id=?').get(id).slug);
+  await x.get(p + '/about'); const key = x.key(); for (const id of [a, c]) await x.json(p + '/cart/add', { id }, { 'x-csrf': key }); await x.json(p + '/cart/add', { id: a }, { 'x-csrf': key }); await x.json(p + '/favorites/toggle', { id: a }, { 'x-csrf': key }); await x.get(p + '/favorites'); await x.get(p + '/cart'); await x.get(p + '/checkout'); await x.post(p + '/checkout', { _csrf: key, name: '', phone: '1', email: 'x', delivery: 'courier', pay: 'cash' }); await x.post(p + '/checkout', { _csrf: key, name: '', phone: '1', delivery: 'no', pay: 'no' });
+  const F = { _csrf: key, name: 'Test', phone: '87000000001', delivery: 'pickup', pay: 'card', agree: '1' }; let r = await x.post(p + '/checkout', F); const o = r.headers.get('location'); await x.get(o); await A.post('/admin/orders/' + d.prepare('SELECT max(id) i FROM orders').get().i + '/ok', { _csrf: k }); await x.get(o); r = await x.post(o + '/pay', { _csrf: key }); await x.get('/' + l + r.headers.get('location')); await x.post(r.headers.get('location'), { _csrf: key, ok: '0' }); r = await x.post(o + '/pay', { _csrf: key }); await x.post(r.headers.get('location'), { _csrf: key, ok: '1' }); await x.get(o); await x.post(o + '/cancel', { _csrf: key }); await x.get(o); await x.post(o + '/cancel', { _csrf: key });
+  await x.json(p + '/cart/add', { id: f }, { 'x-csrf': key }); r = await x.post(p + '/checkout', { ...F, pay: 'kaspi', delivery: 'kazpost', city: 'Astana', address: 'Test 1 street' }); await x.get(r.headers.get('location')); await x.get(p + '/book/' + d.prepare('SELECT slug FROM books WHERE id=?').get(f).slug); await x.get(p + '/orders'); await x.post(p + '/orders/find', { _csrf: key, number: '1', phone: '1' });
+  const y = new Client(S.base); await y.get(p + '/about'); await y.json(p + '/cart/add', { id: f }, { 'x-csrf': y.key() }); await y.json(p + '/cart/add', { id: 99999 }, { 'x-csrf': y.key() }); await y.json(p + '/cart/add', { id: b }, { 'x-csrf': y.key() }); await y.json(p + '/cart/add', { id: 1 }, { 'x-csrf': 'zz' });
+}
+  const left = JSON.parse(await (await fetch(S.base + '/untranslated')).text()), log = S.log(); d.close(); await S.stop(); assert.deepEqual(left, []); assert.ok(!/TypeError|ReferenceError/.test(log), log.slice(0, 800));
+});

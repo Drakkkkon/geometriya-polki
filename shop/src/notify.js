@@ -1,5 +1,6 @@
 import { cfg } from './config.js';
 import { all, get, run, now, setting } from './db.js';
+import { _, locale } from './util.js';
 
 export const mailReady = () => !!(cfg.smtp.host && cfg.smtp.from);
 export const tgReady = () => !!(cfg.tg.token && cfg.tg.chat);
@@ -7,7 +8,7 @@ function put(channel, addr, subject, body) { run('INSERT INTO outbox(channel,add
 
 export function notifyBuyer(o, head, text) {
   if (!o.email) return;
-  put('email', o.email, `${head}: заказ ${o.number}`, `Здравствуйте, ${o.name}!\n\n${text}\n\nСтраница заказа: ${cfg.base}/order/${o.token}\n\n${setting('shop_name', 'Геометрия Полки')}\n${setting('phone')}`);
+  locale.run(o.lang || 'ru', () => put('email', o.email, _('{0}: заказ {1}', _(head), o.number), `${_('Здравствуйте, {0}!', o.name)}\n\n${String(text).trim().split(/(?<=[.!?]) (?=\p{Lu})/u).map(x => _(x)).join(' ')}\n\n${_('Страница заказа: {0}', `${cfg.base}${o.lang && o.lang !== 'ru' ? '/' + o.lang : ''}/order/${o.token}`)}\n\n${setting('shop_name', 'Геометрия Полки')}\n${setting('phone')}`)); // письмо на том языке, на котором оформляли заказ
 }
 /** Владельцу уходят только номер и сумма: телефоны и адреса покупателей в Telegram не отправляем. */
 export function notifyOwner(subject, text) { if (cfg.tg.token) put('telegram', cfg.tg.chat, subject, `${subject}\n${text}\n${cfg.base}/admin/orders`); }

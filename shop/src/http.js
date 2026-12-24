@@ -5,7 +5,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { cfg, ROOT } from './config.js';
 import { setting, setSetting } from './db.js';
-import { token, same, sha256, UserError } from './util.js';
+import { token, same, sha256, UserError, locale } from './util.js';
 
 const routes = [];
 /** route('GET', '/book/:slug', handler). Часть :имя не содержит косой черты. */
@@ -131,8 +131,8 @@ export function createServer({ before, onError }) {
         const f = loadAsset(rel), ae = String(req.headers['accept-encoding'] || ''), e = f.br && /\bbr\b/.test(ae) ? 'br' : f.gz && /\bgzip\b/.test(ae) ? 'gz' : '';
         return c.send(e ? f[e] : f.body, { type: f.type, headers: { 'Cache-Control': c.q.has('v') || f.type === 'font/woff2' ? 'public, max-age=31536000, immutable' : 'public, max-age=3600', ...(e ? { 'Content-Encoding': e === 'gz' ? 'gzip' : 'br', Vary: 'Accept-Encoding' } : {}) } });
       }
-      const media = method === 'GET' && (!cfg.gate || gateOk(c)) && /^\/media\/([a-z0-9]{2})\/([a-z0-9]{20}-\d+\.(webp|jpg))$/.exec(p);
-      if (c.sent) return; if (media) return serveFile(c, path.join(cfg.data, 'media', media[1], media[2]), TYPES['.' + media[3]], 'public, max-age=31536000, immutable');
+      const media = method === 'GET' && /^\/media\/([a-z0-9]{2})\/([a-z0-9]{20}-\d+\.(webp|jpg))$/.exec(p);
+      if (media && cfg.gate && !gateOk(c)) return; if (media) return serveFile(c, path.join(cfg.data, 'media', media[1], media[2]), TYPES['.' + media[3]], 'public, max-age=31536000, immutable');
       if (cfg.gate && !p.startsWith('/pay/freedom/') && p !== '/health' && !p.startsWith('/api/import/') && !gateOk(c)) return;
       await before?.(c, p); if (c.sent) return;
       let allowed = false;
@@ -141,11 +141,11 @@ export function createServer({ before, onError }) {
         c.p = Object.fromEntries(r.keys.map((k, i) => [k, m[i + 1]])); c.opt = r.opt;
         if (method !== 'GET' && !r.opt.noCsrf && !r.opt.admin) await checkCsrf(c, c.csrf);
         if (r.opt.guard) { await r.opt.guard(c); if (c.sent) return; }
-        await r.fn(c); if (!c.sent && !res.writableEnded) throw new Error('Обработчик не ответил: ' + r.re); return;
+        await locale.run(c.lang || 'ru', () => r.fn(c)); if (!c.sent && !res.writableEnded) throw new Error('Обработчик не ответил: ' + r.re); return;
       }
       throw new UserError(allowed ? 'Так сделать нельзя' : 'Страница не найдена', allowed ? 405 : 404);
     } catch (e) {
-      if (!res.headersSent) { try { onError(c ?? new Ctx(Object.assign(req, { url: '/' }), res), e); } catch (e2) { console.error(e2); res.writeHead(500).end(); } } else res.destroy();
+      if (!res.headersSent) { try { locale.run(c?.lang || 'ru', () => onError(c ?? new Ctx(Object.assign(req, { url: '/' }), res), e)); } catch (e2) { console.error(e2); res.writeHead(500).end(); } } else res.destroy();
     }
   });
   srv.requestTimeout = 120e3; srv.headersTimeout = 20e3; srv.keepAliveTimeout = 10e3; srv.maxHeadersCount = 60;

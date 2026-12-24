@@ -114,13 +114,20 @@ export const facets = f => memo('f' + JSON.stringify(f), () => {
 });
 
 export const categories = () => all('SELECT * FROM categories ORDER BY pos, name');
-export function bookBySlug(slug) { return get(`SELECT b.*, p.name publisher, p.slug publisher_slug, c.name cat, c.slug cat_slug, c.parent_id cat_parent FROM books b LEFT JOIN publishers p ON p.id=b.publisher_id LEFT JOIN categories c ON c.id=b.category_id WHERE b.slug=?`, slug); }
+export function bookBySlug(slug) { return get(`SELECT b.*, p.name publisher, p.slug publisher_slug, c.name cat, c.name_kk cat_kk, c.name_en cat_en, c.slug cat_slug, c.parent_id cat_parent FROM books b LEFT JOIN publishers p ON p.id=b.publisher_id LEFT JOIN categories c ON c.id=b.category_id WHERE b.slug=?`, slug); }
 export const authorsOf = id => all('SELECT a.* FROM authors a JOIN book_authors ba ON ba.author_id=a.id WHERE ba.book_id=? ORDER BY ba.pos', id);
 export const photosOf = id => all("SELECT * FROM photos WHERE book_id=? ORDER BY CASE kind WHEN 'front' THEN 0 WHEN 'spine' THEN 1 WHEN 'back' THEN 2 WHEN 'title' THEN 3 ELSE 4 END, vol, pos, id", id);
-/** Похожие: сначала тот же автор, потом тот же раздел с близкой ценой. Только то, что есть в наличии. */
-export function related(b, n = 6) {
-  const W = "b.status='published' AND b.stock>0 AND b.id<>?", p = b.price ?? 0, a = all(`SELECT ${CARD} FROM books b WHERE ${W} AND b.id IN (SELECT book_id FROM book_authors WHERE author_id IN (SELECT author_id FROM book_authors WHERE book_id=?)) LIMIT ?`, b.id, b.id, n);
-  if (a.length < n && b.category_id) { const seen = new Set(a.map(x => x.id)); a.push(...[...all(`SELECT ${CARD} FROM books b WHERE ${W} AND b.category_id=? AND b.price>=? ORDER BY b.price LIMIT ?`, b.id, b.category_id, p, n * 2), ...all(`SELECT ${CARD} FROM books b WHERE ${W} AND b.category_id=? AND b.price<? ORDER BY b.price DESC LIMIT ?`, b.id, b.category_id, p, n * 2)].filter(x => !seen.has(x.id)).sort((x, y) => Math.abs(x.price - p) - Math.abs(y.price - p)).slice(0, n - a.length)); }
+/** Название без «в 2 томах», «том 3» и знаков: по нему узнаются разные издания одного произведения. */
+const workKey = t => { const s = norm(t); return s.replace(/(?<!\p{L})(?:(?:в|екі|үш|төрт|бес)\s+)?(?:\d+[-\s]*)?(?:том(?:а|ах|ов|дық)?|тт?)(?!\p{L})\.?\s*\d*/gu, ' ').replace(/(?<!\p{L})(?:книга|кн|часть|ч)\.?\s*\d+/gu, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || s; };
+/** Книги того же автора: другие издания этой же книги отдельно от остальных. Проданные издания не показываются. */
+export function editions(b, n = 6) {
+  const l = all(`SELECT ${CARD} FROM books b WHERE b.status='published' AND b.stock>0 AND b.id<>? AND b.id IN (SELECT book_id FROM book_authors WHERE author_id IN (SELECT author_id FROM book_authors WHERE book_id=?)) ORDER BY b.year, b.id LIMIT 200`, b.id, b.id), k = workKey(b.title);
+  return { same: l.filter(x => workKey(x.title) === k).slice(0, n), other: l.filter(x => workKey(x.title) !== k).slice(0, n) };
+}
+/** Похожие: тот же раздел с близкой ценой. Только то, что есть в наличии. */
+export function related(b, n = 6, seen = new Set()) {
+  const W = "b.status='published' AND b.stock>0 AND b.id<>?", p = b.price ?? 0, a = [];
+  if (b.category_id) { a.push(...[...all(`SELECT ${CARD} FROM books b WHERE ${W} AND b.category_id=? AND b.price>=? ORDER BY b.price LIMIT ?`, b.id, b.category_id, p, n * 2), ...all(`SELECT ${CARD} FROM books b WHERE ${W} AND b.category_id=? AND b.price<? ORDER BY b.price DESC LIMIT ?`, b.id, b.category_id, p, n * 2)].filter(x => !seen.has(x.id)).sort((x, y) => Math.abs(x.price - p) - Math.abs(y.price - p)).slice(0, n - a.length)); }
   return a;
 }
 export function collectionBooks(c, limit = 200) {

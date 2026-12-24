@@ -40,7 +40,7 @@ test('поиск и отбор', async () => {
 });
 test('покупка с самовывозом: книга уходит с полки', async () => {
   const id = await book({ price: '4500' }), c = await buyer(id); assert.equal(JSON.parse(c.add.t).n, 1); const { token } = await order(c); assert.ok(token); const o = one('SELECT * FROM orders WHERE token=?', token); assert.equal(o.goods, 4500); assert.equal(o.phone, '+77000000001'); assert.equal(o.delivery_price, 0); assert.equal(one('SELECT stock FROM books WHERE id=?', id).stock, 0);
-  assert.equal((await c.get('/order/' + token)).status, 200); assert.match((await c.get('/orders')).t, new RegExp(o.number)); const late = await buyer(id); assert.equal(late.add.status, 409); const slug = one('SELECT slug FROM books WHERE id=?', id).slug, pg = await c.get('/book/' + slug); assert.match(pg.t, /уже продана/); assert.match(pg.t, /SoldOut/); assert.ok(!(await c.get('/catalog')).t.includes('/book/' + slug + '"'));
+  assert.equal((await c.get('/order/' + token)).status, 200); assert.match((await c.get('/orders')).t, new RegExp(o.number)); const late = await buyer(id); assert.equal(late.add.status, 409); const slug = one('SELECT slug FROM books WHERE id=?', id).slug, pg = await c.get('/book/' + slug); assert.match(pg.t, /сейчас оформляет другой покупатель/); assert.match(pg.t, /SoldOut/); assert.ok(!(await c.get('/catalog')).t.includes('/book/' + slug + '"'));
 });
 test('цену, количество и сумму из браузера подменить нельзя', async () => {
   const id = await book({ price: '8000' }); let c = await buyer(id); const { r } = await order(c, { total: '1' }); assert.equal(r.status, 409); assert.equal(one('SELECT stock FROM books WHERE id=?', id).stock, 1);
