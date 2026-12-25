@@ -46,7 +46,7 @@ export async function finish(itemId, { useOcr = true } = {}) {
     for (const p of [...ph].sort((a, b) => (b.kind === 'back') - (a.kind === 'back')).slice(0, 12)) { if (p.kind === 'spine') continue; const i = await ocr.barcode(await rd(p)); if (i) { g.isbn = i; g.isbn_from = 'штрихкод'; break; } }
     // Сведения о книге стоят на титуле и на его обороте, поэтому читаем первые страницы, а не один снимок. Обложка: если страниц нет.
     const inner = ph.filter(p => p.kind === 'title').concat(ph.filter(p => p.kind === 'page' || p.kind === 'extra').sort((a, b) => a.pos - b.pos || a.id - b.id)).slice(0, 5), use = inner.length ? inner : ph.filter(p => p.kind === 'front').slice(0, 1);
-    if (use.length) { const d = await ocr.describeBook(await Promise.all(use.map(async p => ({ kind: p.kind, buf: await rd(p) })))); if (g.isbn) { d.from.isbn = 'штрихкод'; d.sure.isbn = true; } g = refine({ ...d, ...g }); }
+    if (use.length) { const d = await ocr.describeBook(use.map(p => ({ kind: p.kind, buf: () => rd(p) }))); if (g.isbn) { d.from.isbn = 'штрихкод'; d.sure.isbn = true; } g = refine({ ...d, ...g }); }
   } catch (e) { error = e instanceof UserError ? e.message : 'Распознать не удалось'; if (!(e instanceof UserError)) console.error('OCR', e); }
   run("UPDATE import_items SET status=CASE WHEN status='published' THEN status ELSE 'draft' END, ocr=?, updated_at=? WHERE id=?", JSON.stringify({ ...g, ...(error ? { error } : {}) }), now(), it.id); review(it.id);
   return g;

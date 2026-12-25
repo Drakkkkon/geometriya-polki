@@ -3,7 +3,7 @@
 (() => {
   const T = window.THREE, STILE = 44, LIP = 26, ROW = 262, BASE = 74, FRIEZE = 104, CORN = 38, W = 1000, DEEP = 240, PITCH = W + STILE * 2 + 58;
   // Свет один на все предметы: лампа над шкафом, мягкий свет зала, окно слева днём. top: край полки над точкой, он отбрасывает тень.
-  const LIGHT = `uniform float pitch;uniform float lampY;uniform float eve;uniform vec3 eye;
+  const LIGHT = `uniform float pitch;uniform float lampY;uniform float eve;uniform float total;uniform vec3 eye;
   vec3 LP(vec3 p){return vec3((floor(p.x/pitch)+.5)*pitch,lampY,300.);}
   float shade(vec3 p,float top,vec3 L){if(top>9e3)return 1.;float t=(6.-p.z)/max(L.z-p.z,1.);float y=mix(p.y,L.y,clamp(t,0.,1.));float soft=26.+max(0.,-p.z)*.34;return p.z>4.?1.:1.-smoothstep(top-soft,top+soft*.35,y);}
   vec3 lit(vec3 p,vec3 n,float top,float gloss,out vec3 spec){vec3 L=LP(p),d=L-p;float D=length(d);d/=D;float s=shade(p,top,L);float wide=1./(1.+D*D/1.05e6);vec3 warm=vec3(1.,.80,.55),cool=vec3(.86,.94,1.);
@@ -27,7 +27,7 @@
   void main(){float cx=(floor(P.x/pitch)+.5)*pitch;vec2 d=vec2((P.x-cx)/360.,(P.y-lampY-10.)/250.);float g=exp(-dot(d,d));float up=exp(-pow((P.x-cx)/250.,2.))*exp(-max(P.y-lampY,0.)/420.)*step(lampY-200.,P.y);vec3 c=vec3(.021,.046,.037)*(.96+.05*h(floor(P.xy*.35)));
     // тиснение обоев: ромбы, видные только в косом свете
     vec2 r=vec2(P.x+P.y,P.x-P.y)/118.;vec2 f=abs(fract(r)-.5);float orn=smoothstep(.47,.5,max(f.x,f.y));c*=1.+orn*.16;
-    vec3 day=vec3(1.7,1.85,1.8)*(1.-.35*smoothstep(0.,3000.,abs(P.x-cx*.2))*.4),ev=vec3(.80,.78,.72);vec3 q=c*(mix(day,ev,eve)+vec3(1.,.74,.44)*(g*5.0+up*2.6)*mix(.35,1.,eve));q*=mix(.10,1.,smoothstep(lampY-150.,lampY-74.,P.y));gl_FragColor=vec4(film(q),1.);}`;
+    vec3 day=vec3(1.7,1.85,1.8)*(1.-.35*smoothstep(0.,3000.,abs(P.x-cx*.2))*.4),ev=vec3(.80,.78,.72);vec3 q=c*(mix(day,ev,eve)+vec3(1.,.74,.44)*(g*5.0+up*2.6)*mix(.35,1.,eve));float o=max(-P.x,P.x-total),side=mix(.10,mix(.30,.85,1.-exp(-o/220.)),step(0.,o));q*=mix(side,1.,smoothstep(lampY-150.,lampY-74.,P.y));gl_FragColor=vec4(film(q),1.);}`;
   const VB = `attribute float face;varying vec3 P;varying vec3 N;varying vec2 U;varying float F;varying vec3 X;void main(){vec4 w=modelMatrix*vec4(position,1.);P=w.xyz;N=normalize(mat3(modelMatrix)*normal);X=normalize(mat3(modelMatrix)*vec3(1.,0.,0.));U=uv;F=face;gl_Position=projectionMatrix*viewMatrix*w;}`;
   // kind: 0 корешком, 1 обложкой, 2 лёжа. skin: 0 мягкая бумажная, 1 ткань или коленкор, 2 глянцевый картон
   const FB = `precision highp float;varying vec3 P;varying vec3 N;varying vec2 U;varying float F;varying vec3 X;uniform sampler2D map;uniform float has;uniform vec3 col;uniform float kind;uniform float top;uniform float hot;uniform float skin;uniform vec3 dim;${LIGHT}
@@ -47,7 +47,7 @@
     const tip = document.createElement('div'); tip.className = 'gl-tip'; tip.hidden = true; if (T.ColorManagement) T.ColorManagement.enabled = false;
     const R = new T.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' }); R.outputColorSpace = T.LinearSRGBColorSpace; let pr = Math.min(devicePixelRatio || 1, 2); R.setPixelRatio(pr); hall.append(cv, tip);
     const scene = new T.Scene(), cam = new T.PerspectiveCamera(30, 1, 60, 14000), n = data.cabs.length, rows = Math.max(...data.cabs.map(c => c.r.length)), HT = BASE + rows * (ROW + LIP) + FRIEZE + CORN, lampY = HT + 74; scene.background = new T.Color(0x14201b);
-    let w = 1, h = 1; const uni = { pitch: { value: PITCH }, lampY: { value: lampY }, eve: { value: o.eve ? 1 : 0 }, eye: { value: new T.Vector3() } }; let alive = true, dirty = true, eveTo = uni.eve.value;
+    let w = 1, h = 1; const uni = { pitch: { value: PITCH }, total: { value: n * PITCH }, lampY: { value: lampY }, eve: { value: o.eve ? 1 : 0 }, eye: { value: new T.Vector3() } }; let alive = true, dirty = true, eveTo = uni.eve.value;
 
     // ---- столярка: шкафы, лампы, пол ----
     const buf = { p: [], n: [], u: [], a: [], k: [], m: [], i: [] }, TW = 1000, TH = 500; let seed = 1; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, SKY = 1e4;

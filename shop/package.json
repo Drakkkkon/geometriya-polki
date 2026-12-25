@@ -18,7 +18,8 @@
     "import": "node scripts/import-folder.js",
     "build:windows": "node scripts/build-windows.js",
     "doctor": "node scripts/hub.js doctor",
-    "ocr:models": "node scripts/ocr-models.js"
+    "ocr:models": "node scripts/ocr-models.js",
+    "ocr:bench": "node scripts/ocr-bench.js"
   },
   "dependencies": {
     "jszip": "^3.10.2",

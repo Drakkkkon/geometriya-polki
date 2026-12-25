@@ -1,0 +1,7 @@
+// npm run ocr:bench -- [сколько страниц]   Скорость чтения на этом компьютере: на процессоре и, если это Windows, на видеокарте.
+import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os'; import { spawnSync } from 'node:child_process';
+process.removeAllListeners('warning'); const { ROOT } = await import('../src/config.js'), D = path.join(ROOT, '../books3d/pages'), N = +(process.argv[2] || 10);
+if (!process.env.BENCH) { console.log(os.cpus()[0].model, '· потоков', os.availableParallelism(), '· память', Math.round(os.totalmem() / 1e9), 'ГБ'); for (const gpu of process.platform === 'win32' ? ['', '1'] : ['']) spawnSync(process.execPath, [process.argv[1], String(N)], { stdio: 'inherit', env: { ...process.env, BENCH: '1', OCR_GPU: gpu } }); process.exit(0); }
+const pp = await import('../src/ppocr.js'); if (!pp.ready()) { console.log('Сначала npm run ocr:models'); process.exit(1); } const L = fs.readdirSync(D).filter(f => f.endsWith('-2.webp')).slice(0, N + 1), T = []; let lines = 0;
+for (const f of L) { const b = fs.readFileSync(path.join(D, f)), t = performance.now(); lines += (await pp.read(b)).length; T.push(performance.now() - t); } T.shift(); T.sort((a, b) => a - b); // первая страница прогревает модель
+console.log(process.env.OCR_GPU ? 'Видеокарта:' : 'Процессор: ', `страниц ${T.length}, половина быстрее ${(T[T.length >> 1] / 1000).toFixed(1)} с, самая долгая ${(T.at(-1) / 1000).toFixed(1)} с, строк ${lines}, память ${Math.round(process.memoryUsage.rss() / 1e6)} МБ`); process.exit(0);

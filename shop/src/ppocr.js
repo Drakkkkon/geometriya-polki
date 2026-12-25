@@ -11,7 +11,7 @@ const DIR = process.env.OCR_MODELS || [path.join(cfg.data, 'models'), path.join(
 export const ready = () => full(DIR);
 let eng; async function engine() {
   return eng ||= (async () => {
-    const m = await import('onnxruntime-node'), ort = m.default ?? m, o = { graphOptimizationLevel: 'all', logSeverityLevel: 3, intraOpNumThreads: Math.max(1, Math.min(6, (await import('node:os')).availableParallelism() - 1)) };
+    const m = await import('onnxruntime-node'), ort = m.default ?? m, o = { graphOptimizationLevel: 'all', logSeverityLevel: 3, enableCpuMemArena: false, enableMemPattern: false, intraOpNumThreads: Math.max(Math.min(2, (await import('node:os')).availableParallelism()), Math.min(6, (await import('node:os')).availableParallelism() - 1)) };
     const open = async f => { const p = path.join(DIR, f); if (process.platform === 'win32' && process.env.OCR_GPU === '1') try { return await ort.InferenceSession.create(p, { ...o, executionProviders: ['dml', 'cpu'] }); } catch {} return ort.InferenceSession.create(p, o); };
     return { ort, det: await open('det.onnx'), rec: await open('rec.onnx'), dict: ['', ...fs.readFileSync(path.join(DIR, 'rec.txt'), 'utf8').replace(/\n$/, '').split('\n'), ' '] };
   })().catch(e => { eng = null; throw e; });
@@ -44,8 +44,10 @@ function strip(px, W0, H0, b) {
 export async function read(buf) {
   const E = await engine(), meta = await sharp(buf).metadata(), turned = (meta.orientation || 1) >= 5, w0 = turned ? meta.height : meta.width, side = Math.max(1024, Math.min(2000, w0)), { data: px, info } = await sharp(buf).rotate().resize({ width: side }).toColourspace('srgb').removeAlpha().raw().toBuffer({ resolveWithObject: true }), W0 = info.width, H0 = info.height;
   const boxes = await detect(E, sharp(px, { raw: { width: W0, height: H0, channels: 3 } }), W0, H0), S = boxes.map(b => strip(px, W0, H0, b)), idx = S.map((_, i) => i).sort((a, b) => S[a].W - S[b].W), out = [];
-  for (let q = 0; q < idx.length; q += 6) {
-    const part = idx.slice(q, q + 6), W = Math.max(...part.map(i => S[i].W)), x = new Float32Array(part.length * 3 * H * W); part.forEach((i, n) => { for (let c = 0; c < 3; c++) for (let y = 0; y < H; y++) x.set(S[i].o.subarray((c * H + y) * S[i].W, (c * H + y + 1) * S[i].W), ((n * 3 + c) * H + y) * W); });
+  for (let q = 0, cut; q < idx.length; q = cut) {
+    // Длинные строки идут меньшими пачками: память не растёт выше полугигабайта.
+    cut = q + 1; while (cut < idx.length && cut - q < 6 && S[idx[cut]].W * (cut - q + 1) <= 6000) cut++;
+    const part = idx.slice(q, cut), W = Math.max(...part.map(i => S[i].W)), x = new Float32Array(part.length * 3 * H * W); part.forEach((i, n) => { for (let c = 0; c < 3; c++) for (let y = 0; y < H; y++) x.set(S[i].o.subarray((c * H + y) * S[i].W, (c * H + y + 1) * S[i].W), ((n * 3 + c) * H + y) * W); });
     const r = (await E.rec.run({ [E.rec.inputNames[0]]: new E.ort.Tensor('float32', x, [part.length, 3, H, W]) }))[E.rec.outputNames[0]], [, T, C] = r.dims;
     part.forEach((i, n) => { let t = '', last = 0, sum = 0, k = 0; for (let j = 0; j < T; j++) { let m = 0, v = -1; const o = (n * T + j) * C; for (let c = 0; c < C; c++) if (r.data[o + c] > v) { v = r.data[o + c]; m = c; } if (m && m !== last) { t += E.dict[m] ?? ''; sum += v; k++; } last = m; } const conf = k ? sum / k : 0; if (t.trim() && conf > .4) { const b = boxes[i], cw = Math.abs(Math.cos(b.an)), sw = Math.abs(Math.sin(b.an)), bw = b.w * cw + b.h * sw, bh = b.h * cw + b.w * sw; out.push({ t: t.trim(), x: Math.round(b.cx - bw / 2), y: Math.round(b.cy - bh / 2), w: Math.round(bw), h: Math.round(Math.min(b.w, b.h) + (bh - b.h) * .1), conf: Math.round(conf * 100) }); } });
   }

@@ -37,9 +37,9 @@ export async function readText(buf) {
   return { text: data.text, lines };
 }
 
-/** Читает несколько страниц книги и собирает сведения. pages: [{kind, buf}]. */
+/** Читает страницы книги по одной и собирает сведения. pages: [{kind, buf}], buf может быть функцией. Как только найдена карточка с оборота титула и название подтвердилось титулом, дальше не читаем. */
 export async function describeBook(pages) {
-  let fast = pp.ready(); const out = []; for (const p of pages) { let l; if (fast) try { l = await pp.read(p.buf); } catch (e) { console.error('PP-OCRv6 не запустился, читаем Tesseract:', e.message); fast = false; } out.push({ kind: p.kind, lines: l || (await readText(p.buf)).lines }); } return { ...describe(out), engine: fast ? 'PP-OCRv6' : 'Tesseract' };
+  let fast = pp.ready(); const out = []; let d = {}; for (const p of pages) { const buf = typeof p.buf === 'function' ? await p.buf() : p.buf; let l; if (fast) try { l = await pp.read(buf); } catch (e) { console.error('PP-OCRv6 не запустился, читаем Tesseract:', e.message); fast = false; } out.push({ kind: p.kind, lines: l || (await readText(buf)).lines }); d = describe(out); if (out.length > 1 && d.title && d.publisher && d.year && d.pages && (d.isbn || d.year < 1990)) break; } return { ...d, read: out.length, engine: fast ? 'PP-OCRv6' : 'Tesseract' };
 }
 /** Для старых проверок: разбор одного титула. */
 export const guess = ({ lines }) => { const g = describe([{ kind: 'title', lines: lines.map(l => ({ x: 0, w: 100, ...l })) }]); return Object.fromEntries(['title', 'author', 'publisher', 'year', 'isbn', 'city'].filter(k => g[k]).map(k => [k, g[k]])); };

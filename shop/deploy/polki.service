@@ -11,6 +11,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+# Если вторая копия (BACKUP_MIRROR) лежит на другом диске, допишите её папку в эту строку через пробел.
 ReadWritePaths=/srv/polki/data
 [Install]
 WantedBy=multi-user.target
