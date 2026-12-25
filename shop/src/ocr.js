@@ -5,6 +5,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { cfg } from './config.js';
 import { isbn13, clip, UserError } from './util.js';
+import { fork } from 'node:child_process';
 import * as pp from './ppocr.js';
 import { describe } from './biblio.js';
 
@@ -19,7 +20,7 @@ async function getWorker() {
     return (T.createWorker || T.default.createWorker)(['rus', 'kaz', 'eng'], 1, { langPath: dir, cachePath: dir, gzip: false, cacheMethod: 'none' });
   })().catch(e => { worker = null; throw e; });
 }
-export async function closeOcr() { await pp.close(); if (worker) { await (await worker).terminate(); worker = null; } }
+export async function closeOcr() { kid?.kill(); kid = null; if (worker) { await (await worker).terminate(); worker = null; } }
 
 export async function barcode(buf) {
   const { readBarcodes } = await import('zxing-wasm/reader');
@@ -37,9 +38,16 @@ export async function readText(buf) {
   return { text: data.text, lines };
 }
 
+let kid = null, idle, seq = 0; const wait = new Map();
+/** Чтение идёт в соседнем процессе: он не тормозит сайт и через две минуты без работы закрывается, отдавая память. */
+function readAside(buf) {
+  if (!kid) { const k = kid = fork(new URL('./ppocr-child.js', import.meta.url), { serialization: 'advanced', execArgv: ['--disable-warning=ExperimentalWarning'] }); k.on('message', m => { const w = wait.get(m.id); wait.delete(m.id); if (w) m.error ? w.no(new Error(m.error)) : w.ok(m.lines); }); const end = () => { if (kid === k) kid = null; for (const [i, w] of wait) if (w.k === k) { wait.delete(i); w.no(new Error('чтение прервалось')); } }; k.on('exit', end); k.on('error', end); }
+  clearTimeout(idle); idle = setTimeout(stopAside, 120e3); idle.unref(); const id = ++seq, k = kid; return new Promise((ok, no) => { wait.set(id, { ok, no, k }); k.send({ id, buf }, e => { if (e) { wait.delete(id); no(e); } }); });
+}
+const stopAside = () => { if (wait.size) { idle = setTimeout(stopAside, 120e3); idle.unref(); return; } kid?.disconnect(); kid = null; };
 /** Читает страницы книги по одной и собирает сведения. pages: [{kind, buf}], buf может быть функцией. Как только найдена карточка с оборота титула и название подтвердилось титулом, дальше не читаем. */
 export async function describeBook(pages) {
-  let fast = pp.ready(); const out = []; let d = {}; for (const p of pages) { const buf = typeof p.buf === 'function' ? await p.buf() : p.buf; let l; if (fast) try { l = await pp.read(buf); } catch (e) { console.error('PP-OCRv6 не запустился, читаем Tesseract:', e.message); fast = false; } out.push({ kind: p.kind, lines: l || (await readText(buf)).lines }); d = describe(out); if (out.length > 1 && d.title && d.publisher && d.year && d.pages && (d.isbn || d.year < 1990)) break; } return { ...d, read: out.length, engine: fast ? 'PP-OCRv6' : 'Tesseract' };
+  let fast = pp.ready(); const out = []; let d = {}; for (const p of pages) { const buf = typeof p.buf === 'function' ? await p.buf() : p.buf; let l; if (fast) try { l = await readAside(buf); } catch (e) { console.error('PP-OCRv6 не запустился, читаем Tesseract:', e.message); fast = false; } out.push({ kind: p.kind, lines: l || (await readText(buf)).lines }); d = describe(out); if (out.length > 1 && d.title && d.publisher && d.year && d.pages && (d.isbn || d.year < 1990)) break; } return { ...d, read: out.length, engine: fast ? 'PP-OCRv6' : 'Tesseract' };
 }
 /** Для старых проверок: разбор одного титула. */
 export const guess = ({ lines }) => { const g = describe([{ kind: 'title', lines: lines.map(l => ({ x: 0, w: 100, ...l })) }]); return Object.fromEntries(['title', 'author', 'publisher', 'year', 'isbn', 'city'].filter(k => g[k]).map(k => [k, g[k]])); };

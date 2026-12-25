@@ -5,7 +5,7 @@
   document.addEventListener('click', e => { const b = e.target.closest('[data-ask]'); if (b && !b.dataset.sure) { e.preventDefault(); const t = b.textContent; b.dataset.sure = 1; b.textContent = b.dataset.ask + ' Нажмите ещё раз'; setTimeout(() => { delete b.dataset.sure; b.textContent = t; }, 5000); } });
   document.addEventListener('change', e => { const t = e.target; if (t.matches('[data-auto]')) t.form.requestSubmit(); if (t.matches('[data-all]')) $$('[name="sel[]"]').forEach(c => { c.checked = t.checked; }); });
   document.addEventListener('click', e => { const b = e.target.closest('[data-fill]'); if (b) { const i = $('#book').elements[b.dataset.fill]; i.value = b.dataset.value; i.focus(); } });
-  document.addEventListener('click', e => { if (!e.target.closest('[data-fillsure]')) return; const f = $('#book'); for (const b of $$('[data-fill][data-ok]')) { const i = f.elements[b.dataset.fill]; if (i && !i.value) { i.value = b.dataset.value; i.dispatchEvent(new Event('input', { bubbles: true })); } } });
+  document.addEventListener('click', e => { if (!e.target.closest('[data-fillsure]')) return; const f = $('#book'); for (const b of $$('[data-fill][data-ok]')) { const i = f.elements[b.dataset.fill]; if (i && (!i.value || (i.name === 'title' && /^Без названия/.test(i.value)))) { i.value = b.dataset.value; i.dispatchEvent(new Event('input', { bubbles: true })); } } });
   const prog = t => { const p = $('[data-prog]'); if (p) p.textContent = t; };
   let dirty = false; $('#book,#bulk')?.addEventListener('input', () => { dirty = true; }); document.addEventListener('submit', () => { dirty = false; }); addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
 

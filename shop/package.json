@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node server.js",
     "setup": "node scripts/setup.js",
-    "test": "node --test test/unit.test.js test/shop.test.js test/audit.test.js test/v21.test.js test/i18n.test.js test/backup.test.js",
+    "test": "node --test test/unit.test.js test/shop.test.js test/audit.test.js test/v21.test.js test/i18n.test.js test/backup.test.js test/ocr.test.js",
     "test:e2e": "node test/e2e.js",
     "test:load": "node test/load.js",
     "backup": "node scripts/backup.js",
