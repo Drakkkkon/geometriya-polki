@@ -8,7 +8,7 @@ export async function boot(extra = {}, dir) {
   if (!fs.existsSync(path.join(dir, 'shop.db'))) await sh(['scripts/setup.js', '--empty'], env);
   const start = async () => { const p = spawn(process.execPath, ['server.js'], { cwd: ROOT, env }); let out = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); for (let i = 0; i < 100; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break; } catch {} if (p.exitCode != null) throw new Error('Сервер не запустился:\n' + out); await new Promise(r => setTimeout(r, 100)); } return { p, log: () => out }; };
   let past = '', s = await start(); const stop = () => new Promise(r => { s.p.once('exit', r); s.p.kill(); });
-  return { base: `http://localhost:${port}`, port, dir, env, log: () => past + s.log(), stop, async restart() { past += s.log(); s = await start(); } };
+  return { base: `http://localhost:${port}`, port, dir, env, log: () => past + s.log(), stop, get pid() { return s.p.pid; }, async restart() { past += s.log(); s = await start(); } };
 }
 export const sh = (args, env) => new Promise((ok, no) => { const p = spawn(process.execPath, args, { cwd: ROOT, env }); let o = ''; p.stdout.on('data', d => o += d); p.stderr.on('data', d => o += d); p.on('exit', c => c ? no(new Error(o)) : ok(o)); });
 /** Посетитель со своими куками, как браузер. */
